@@ -1,0 +1,1 @@
+Touch targets should be at least 44px for mobile devices.

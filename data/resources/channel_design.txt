@@ -1,0 +1,1 @@
+Team decided to prioritize the dashboard redesign. Mobile first approach was agreed upon.
