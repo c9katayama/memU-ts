@@ -17,6 +17,8 @@ export type {
   RetrieveMultiScope,
   RetrieveMultiResult
 } from "./app/retrieve.js";
+export { BedrockLLMClient } from "./llm/bedrock_client.js";
+export type { BedrockClientConfig } from "./llm/bedrock_client.js";
 export {
   LocalWorkflowRunner,
   type WorkflowRunner,

@@ -403,6 +403,7 @@ new MemoryService({
 ### LLM プロファイル
 
 ```typescript
+// OpenAI の場合
 {
   llm_profiles: {
     default: {
@@ -412,9 +413,36 @@ new MemoryService({
       chat_model: "gpt-4o-mini",
       embed_model: "text-embedding-3-small",
       client_backend: "sdk"                        // "sdk" | "httpx"
+    }
+  }
+}
+
+// AWS Bedrock の場合
+{
+  llm_profiles: {
+    default: {
+      provider: "bedrock",
+      client_backend: "bedrock",                   // ← Bedrock SDK を使用
+      base_url: "ap-northeast-1",                  // AWS リージョン
+      chat_model: "anthropic.claude-3-haiku-20240307-v1:0",
+      embed_model: "amazon.titan-embed-text-v2:0"
+    }
+  }
+}
+
+// Bedrock + OpenAI 混在（チャットは Claude、埋め込みは OpenAI）
+{
+  llm_profiles: {
+    default: {
+      provider: "bedrock",
+      client_backend: "bedrock",
+      chat_model: "anthropic.claude-3-haiku-20240307-v1:0"
     },
     embedding: {
-      // embedding 専用プロファイル（省略時は default を使用）
+      provider: "openai",
+      client_backend: "sdk",
+      api_key: "sk-...",
+      embed_model: "text-embedding-3-small"
     }
   }
 }

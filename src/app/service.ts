@@ -5,6 +5,7 @@ import { LLMInterceptorRegistry, LLMClientWrapper, type LLMCallMetadata } from "
 import { HTTPLLMClient } from "../llm/http_client.js";
 import { OpenAISDKClient } from "../llm/openai_sdk.js";
 import { LazyLLMClient } from "../llm/lazyllm_client.js";
+import { BedrockLLMClient } from "../llm/bedrock_client.js";
 import { LocalFS } from "../blob/local_fs.js";
 import { buildDatabase } from "../database/factory.js";
 import type { Database } from "../database/interfaces.js";
@@ -110,6 +111,17 @@ export class MemoryService {
         endpoint_overrides: cfg.endpoint_overrides,
         embed_model: cfg.embed_model,
         lazyllm_source: cfg.lazyllm_source
+      });
+    }
+    if (backend === "bedrock") {
+      // For Bedrock, base_url is repurposed as AWS region (e.g. "ap-northeast-1").
+      // If base_url is the OpenAI default, leave region as undefined (SDK default).
+      const isDefaultUrl = !cfg.base_url || cfg.base_url === "https://api.openai.com/v1";
+      return new BedrockLLMClient({
+        region: isDefaultUrl ? undefined : cfg.base_url,
+        chat_model: cfg.chat_model,
+        embed_model: cfg.embed_model,
+        embed_concurrency: cfg.embed_batch_size
       });
     }
     throw new Error(`Unknown llm_client_backend '${cfg.client_backend}'`);
