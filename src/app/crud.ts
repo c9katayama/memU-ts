@@ -7,7 +7,7 @@ import { CATEGORY_PATCH_PROMPT } from "../prompts/category_patch/index.js";
 export class CRUDMixin {
   declare _run_workflow: (name: string, state: WorkflowState) => Promise<WorkflowState>;
   declare _get_context: () => Context;
-  declare _get_database: () => Database;
+  declare _get_database: () => Promise<Database>;
   declare _get_step_llm_client: (stepContext: Record<string, unknown> | null) => any;
   declare _get_step_embedding_client: (stepContext: Record<string, unknown> | null) => any;
   declare _get_llm_client: (profile?: string | null, stepContext?: Record<string, unknown> | null) => any;
@@ -18,7 +18,7 @@ export class CRUDMixin {
 
   async list_memory_items(where?: Record<string, unknown> | null): Promise<Record<string, unknown>> {
     const ctx = this._get_context();
-    const store = this._get_database();
+    const store = await this._get_database();
     const whereFilters = this._normalize_where(where ?? undefined);
     const state: WorkflowState = { ctx, store, where: whereFilters };
     const result = await this._run_workflow("crud_list_memory_items", state);
@@ -31,7 +31,7 @@ export class CRUDMixin {
 
   async list_memory_categories(where?: Record<string, unknown> | null): Promise<Record<string, unknown>> {
     const ctx = this._get_context();
-    const store = this._get_database();
+    const store = await this._get_database();
     const whereFilters = this._normalize_where(where ?? undefined);
     const state: WorkflowState = { ctx, store, where: whereFilters };
     const result = await this._run_workflow("crud_list_memory_categories", state);
@@ -44,7 +44,7 @@ export class CRUDMixin {
 
   async clear_memory(where?: Record<string, unknown> | null): Promise<Record<string, unknown>> {
     const ctx = this._get_context();
-    const store = this._get_database();
+    const store = await this._get_database();
     const whereFilters = this._normalize_where(where ?? undefined);
     const state: WorkflowState = { ctx, store, where: whereFilters };
     const result = await this._run_workflow("crud_clear_memory", state);
@@ -223,7 +223,7 @@ export class CRUDMixin {
     user?: Record<string, unknown> | null;
   }): Promise<Record<string, unknown>> {
     const ctx = this._get_context();
-    const store = this._get_database();
+    const store = await this._get_database();
     const userScope = params.user ? this.user_model.parse(params.user) : null;
     await (this as any)._ensure_categories_ready(ctx, store, userScope);
     const state: WorkflowState = {
@@ -256,7 +256,7 @@ export class CRUDMixin {
       throw new Error("At least one of memory type, memory content, or memory categories is required for UPDATE operation");
     }
     const ctx = this._get_context();
-    const store = this._get_database();
+    const store = await this._get_database();
     const userScope = params.user ? this.user_model.parse(params.user) : null;
     await (this as any)._ensure_categories_ready(ctx, store, userScope);
     const state: WorkflowState = {
@@ -281,7 +281,7 @@ export class CRUDMixin {
 
   async delete_memory_item(params: { memory_id: string; user?: Record<string, unknown> | null }): Promise<Record<string, unknown>> {
     const ctx = this._get_context();
-    const store = this._get_database();
+    const store = await this._get_database();
     const userScope = params.user ? this.user_model.parse(params.user) : null;
     await (this as any)._ensure_categories_ready(ctx, store, userScope);
     const state: WorkflowState = {

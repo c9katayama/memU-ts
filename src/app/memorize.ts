@@ -25,7 +25,7 @@ export class MemorizeMixin {
   declare fs: { fetch(url: string, modality: string): Promise<[string, string | null]> };
   declare _run_workflow: (name: string, state: WorkflowState) => Promise<WorkflowState>;
   declare _get_context: () => Context;
-  declare _get_database: () => Database;
+  declare _get_database: () => Promise<Database>;
   declare _get_step_llm_client: (stepContext: Record<string, unknown> | null) => any;
   declare _get_step_embedding_client: (stepContext: Record<string, unknown> | null) => any;
   declare _get_llm_client: (profile?: string | null, stepContext?: Record<string, unknown> | null) => any;
@@ -36,7 +36,7 @@ export class MemorizeMixin {
 
   async memorize(params: { resource_url: string; modality: string; user?: Record<string, unknown> | null }): Promise<Record<string, unknown>> {
     const ctx = this._get_context();
-    const store = this._get_database();
+    const store = await this._get_database();
     const userScope = params.user ? this.user_model.parse(params.user) : null;
     await this._ensure_categories_ready(ctx, store, userScope ?? undefined);
 

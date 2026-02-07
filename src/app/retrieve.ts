@@ -43,7 +43,7 @@ export class RetrieveMixin {
   declare retrieve_config: RetrieveConfig;
   declare _run_workflow: (name: string, state: WorkflowState) => Promise<WorkflowState>;
   declare _get_context: () => Context;
-  declare _get_database: () => Database;
+  declare _get_database: () => Promise<Database>;
   declare _get_step_llm_client: (stepContext: Record<string, unknown> | null) => any;
   declare _get_step_embedding_client: (stepContext: Record<string, unknown> | null) => any;
   declare _get_llm_client: (profile?: string | null, stepContext?: Record<string, unknown> | null) => any;
@@ -57,7 +57,7 @@ export class RetrieveMixin {
       throw new Error("empty_queries");
     }
     const ctx = this._get_context();
-    const store = this._get_database();
+    const store = await this._get_database();
     const originalQuery = this._extract_query_text(params.queries[params.queries.length - 1]);
     const whereFilters = this._normalize_where(params.where ?? undefined);
     const contextQueries = params.queries.length > 1 ? params.queries.slice(0, -1) : [];

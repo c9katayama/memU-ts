@@ -42,7 +42,8 @@ export class MemoryService {
   category_config_map: Record<string, any>;
   _category_prompt_str: string;
   _context: Context;
-  database: Database;
+  database!: Database;
+  private _databaseInitPromise: Promise<Database> | null = null;
   _llm_clients: Record<string, any> = {};
   _llm_interceptors = new LLMInterceptorRegistry();
   _workflow_interceptors = new WorkflowInterceptorRegistry();
@@ -73,7 +74,12 @@ export class MemoryService {
     this._category_prompt_str = this._format_categories_for_prompt(this.category_configs);
     this._context = { categories_ready: this.category_configs.length === 0, category_ids: [], category_name_to_id: {}, category_init_task: null };
 
-    this.database = buildDatabase(this.database_config, this.user_model);
+    // データベースの遅延初期化を開始（動的 import により native モジュールの
+    // 不要なロードを回避する。初回の _get_database() 呼び出し前に完了する）
+    this._databaseInitPromise = buildDatabase(this.database_config, this.user_model).then(db => {
+      this.database = db;
+      return db;
+    });
 
     this._workflow_runner = resolveWorkflowRunner(params.workflow_runner);
     this._pipelines = new PipelineManager(new Set(["llm", "vector", "db", "io", "vision"]), new Set(Object.keys(this.llm_profiles.profiles)));
@@ -223,7 +229,10 @@ export class MemoryService {
     return this._context;
   }
 
-  _get_database(): Database {
+  async _get_database(): Promise<Database> {
+    if (!this.database && this._databaseInitPromise) {
+      await this._databaseInitPromise;
+    }
     return this.database;
   }
 
