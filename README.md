@@ -1,4 +1,4 @@
-# memu-ts
+# memU-ts
 
 **AIエージェントのための長期記憶フレームワーク** (TypeScript 実装)
 
@@ -20,14 +20,14 @@
 ## インストール
 
 ```bash
-npm install memu-ts
+npm install memU-ts
 ```
 
 開発時（ソースから利用する場合）:
 
 ```bash
 git clone <repository-url>
-cd memu-ts
+cd memU-ts
 npm install
 npm run build
 ```
@@ -44,7 +44,7 @@ npm run build
 ### 基本的な使い方
 
 ```typescript
-import { MemoryService } from "memu-ts";
+import { MemoryService } from "memU-ts";
 
 // 1. サービスを作成
 const service = new MemoryService({
@@ -95,7 +95,7 @@ await service.close();
 ### セットアップ
 
 ```typescript
-import { MemoryService, MultiAgentUserModel } from "memu-ts";
+import { MemoryService, MultiAgentUserModel } from "memU-ts";
 
 const service = new MemoryService({
   llm_profiles: {
@@ -244,7 +244,7 @@ await service.clear_memory({ user_id: "user-001" });
 ### Slack Bot への組み込み例
 
 ```typescript
-import { MemoryService, MultiAgentUserModel } from "memu-ts";
+import { MemoryService, MultiAgentUserModel } from "memU-ts";
 import { App } from "@slack/bolt";
 
 // MemoryService をグローバルに1つ作成
@@ -322,7 +322,7 @@ app.event("message", async ({ event }) => {
 ### LangGraph / LangChain への組み込み
 
 ```typescript
-import { MemoryService } from "memu-ts";
+import { MemoryService } from "memU-ts";
 
 const memory = new MemoryService({ /* 設定 */ });
 
@@ -351,7 +351,7 @@ async function memorySaveNode(state: { conversation: string; userId: string }) {
 
 ```typescript
 import express from "express";
-import { MemoryService } from "memu-ts";
+import { MemoryService } from "memU-ts";
 
 const app = express();
 app.use(express.json());
