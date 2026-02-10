@@ -317,21 +317,29 @@ describe("mergeRetrieveResults (unit)", () => {
 
 describe("MultiAgentUserModel (unit)", () => {
   it("必要なフィールドが定義されている", () => {
+    expect(MultiAgentUserModel.fields).toContain("workspace_id");
     expect(MultiAgentUserModel.fields).toContain("agent_id");
     expect(MultiAgentUserModel.fields).toContain("channel_id");
     expect(MultiAgentUserModel.fields).toContain("user_id");
     expect(MultiAgentUserModel.fields).toContain("memory_purpose");
   });
 
-  it("parse がフィールドをそのまま返す", () => {
-    const input = { agent_id: "a", channel_id: "c", user_id: "u", memory_purpose: "knowledge" };
+  it("parse は workspace_id を必須として、指定されたフィールドを返す", () => {
+    const input = {
+      workspace_id: "ws-1",
+      agent_id: "a",
+      channel_id: "c",
+      user_id: "u",
+      memory_purpose: "knowledge"
+    };
     const parsed = MultiAgentUserModel.parse(input);
     expect(parsed).toEqual(input);
   });
 
-  it("parse が null/undefined を空オブジェクトで返す", () => {
-    expect(MultiAgentUserModel.parse(null)).toEqual({});
-    expect(MultiAgentUserModel.parse(undefined)).toEqual({});
+  it("parse は workspace_id が無いとエラー", () => {
+    expect(() => MultiAgentUserModel.parse(null)).toThrow("workspace_id_required");
+    expect(() => MultiAgentUserModel.parse(undefined)).toThrow("workspace_id_required");
+    expect(() => MultiAgentUserModel.parse({ agent_id: "a" })).toThrow("workspace_id_required");
   });
 });
 
@@ -374,7 +382,7 @@ describe("retrieveMulti (integration)", () => {
         await service.memorize({
           resource_url: fileA,
           modality: "text",
-          user: { agent_id: "agent-ux", memory_purpose: "knowledge" }
+          user: { workspace_id: "ws-1", agent_id: "agent-ux", memory_purpose: "knowledge" }
         });
 
         // --- Agent B (PM) の知識を保存 ---
@@ -387,7 +395,7 @@ describe("retrieveMulti (integration)", () => {
         await service.memorize({
           resource_url: fileB,
           modality: "text",
-          user: { agent_id: "agent-pm", memory_purpose: "knowledge" }
+          user: { workspace_id: "ws-1", agent_id: "agent-pm", memory_purpose: "knowledge" }
         });
 
         // --- チャネル記憶（エージェント横断で共有）---
@@ -400,7 +408,7 @@ describe("retrieveMulti (integration)", () => {
         await service.memorize({
           resource_url: fileC,
           modality: "text",
-          user: { channel_id: "C-design", memory_purpose: "channel" }
+          user: { workspace_id: "ws-1", channel_id: "C-design", memory_purpose: "channel" }
         });
 
         // --- データ蓄積の確認 ---
@@ -423,7 +431,7 @@ describe("retrieveMulti (integration)", () => {
         // --- 単一スコープの retrieve でデータ分離を確認 ---
         const singleResult = await service.retrieve({
           queries: [{ role: "user", content: { text: "What is the sprint velocity?" } }],
-          where: { agent_id: "agent-ux" }
+          where: { workspace_id: "ws-1", agent_id: "agent-ux" }
         });
         const singleItems = (singleResult as any).items ?? [];
         // Agent UX のスコープには sprint velocity の情報がないので
@@ -437,8 +445,8 @@ describe("retrieveMulti (integration)", () => {
         const multiResult = await service.retrieveMulti({
           queries: [{ role: "user", content: { text: "What is the design approach?" } }],
           scopes: [
-            { label: "agent-knowledge", where: { agent_id: "agent-ux" }, weight: 1.0 },
-            { label: "channel-context", where: { channel_id: "C-design" }, weight: 0.8 }
+            { label: "agent-knowledge", where: { workspace_id: "ws-1", agent_id: "agent-ux" }, weight: 1.0 },
+            { label: "channel-context", where: { workspace_id: "ws-1", channel_id: "C-design" }, weight: 0.8 }
           ],
           top_k: 10
         });
@@ -469,9 +477,9 @@ describe("retrieveMulti (integration)", () => {
         const tripleResult = await service.retrieveMulti({
           queries: [{ role: "user", content: { text: "Tell me about the project" } }],
           scopes: [
-            { label: "agent-ux", where: { agent_id: "agent-ux" }, weight: 1.0 },
-            { label: "agent-pm", where: { agent_id: "agent-pm" }, weight: 1.0 },
-            { label: "channel", where: { channel_id: "C-design" }, weight: 0.8 }
+            { label: "agent-ux", where: { workspace_id: "ws-1", agent_id: "agent-ux" }, weight: 1.0 },
+            { label: "agent-pm", where: { workspace_id: "ws-1", agent_id: "agent-pm" }, weight: 1.0 },
+            { label: "channel", where: { workspace_id: "ws-1", channel_id: "C-design" }, weight: 0.8 }
           ],
           top_k: 15
         });
@@ -513,7 +521,7 @@ describe("retrieveMulti (integration)", () => {
       await expect(
         service.retrieveMulti({
           queries: [],
-          scopes: [{ where: { agent_id: "a" } }]
+          scopes: [{ where: { workspace_id: "ws-1", agent_id: "a" } }]
         })
       ).rejects.toThrow("empty_queries");
 
@@ -556,7 +564,7 @@ describe("retrieveMulti (integration)", () => {
         await service.memorize({
           resource_url: roleFile,
           modality: "text",
-          user: { agent_id: "agent-ux", memory_purpose: "role" }
+          user: { workspace_id: "ws-1", agent_id: "agent-ux", memory_purpose: "role" }
         });
 
         // 知識記憶
@@ -565,20 +573,20 @@ describe("retrieveMulti (integration)", () => {
         await service.memorize({
           resource_url: knowledgeFile,
           modality: "text",
-          user: { agent_id: "agent-ux", memory_purpose: "knowledge" }
+          user: { workspace_id: "ws-1", agent_id: "agent-ux", memory_purpose: "knowledge" }
         });
 
         // memory_purpose: "role" でフィルタ
         const roleResult = await service.retrieve({
           queries: [{ role: "user", content: { text: "What is your expertise?" } }],
-          where: { agent_id: "agent-ux", memory_purpose: "role" }
+          where: { workspace_id: "ws-1", agent_id: "agent-ux", memory_purpose: "role" }
         });
         const roleItems = (roleResult as any).items ?? [];
 
         // memory_purpose: "knowledge" でフィルタ
         const knowledgeResult = await service.retrieve({
           queries: [{ role: "user", content: { text: "What is your expertise?" } }],
-          where: { agent_id: "agent-ux", memory_purpose: "knowledge" }
+          where: { workspace_id: "ws-1", agent_id: "agent-ux", memory_purpose: "knowledge" }
         });
         const knowledgeItems = (knowledgeResult as any).items ?? [];
 

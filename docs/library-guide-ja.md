@@ -63,8 +63,8 @@
 
 分離は `user_model` のフィールドで制御されます。
 
-- デフォルト: `DefaultUserModel`（`user_id`）
-- マルチエージェント: `MultiAgentUserModel`（`agent_id`, `channel_id`, `user_id`, `memory_purpose`）
+- デフォルト: `DefaultUserModel`（`workspace_id`, `user_id`）
+- マルチエージェント: `MultiAgentUserModel`（`workspace_id`, `agent_id`, `channel_id`, `user_id`, `memory_purpose`）
 - アプリ独自モデル: 任意フィールドを定義可能（例: `workspace_id`, `avatar_id` など）
 
 `memorize/create/update/delete/retrieve` の各処理で、これらフィールドが `where` 条件として使われます。  
@@ -77,6 +77,7 @@
 
 #### 推奨スコープ設計
 
+- `workspace_id`: どのワークスペース（テナント）か（必須）
 - `agent_id`: どのエージェントの記憶か
 - `channel_id`: どの共有チャネル文脈か
 - `user_id`: どのエンドユーザーに関する記憶か
@@ -84,10 +85,10 @@
 
 #### 保存時のルール
 
-- エージェント固有知識: `{ agent_id, memory_purpose: "knowledge" }`
-- エージェントの役割定義: `{ agent_id, memory_purpose: "role" }`
-- チャネル共有文脈: `{ channel_id, memory_purpose: "channel" }`
-- ユーザー理解: `{ user_id, memory_purpose: "user_profile" }`
+- エージェント固有知識: `{ workspace_id, agent_id, memory_purpose: "knowledge" }`
+- エージェントの役割定義: `{ workspace_id, agent_id, memory_purpose: "role" }`
+- チャネル共有文脈: `{ workspace_id, channel_id, memory_purpose: "channel" }`
+- ユーザー理解: `{ workspace_id, user_id, memory_purpose: "user_profile" }`
 
 同じテキストでも用途が違うなら `memory_purpose` を分けて保存します。  
 これにより検索時に意図した記憶だけを選択できます。
@@ -130,6 +131,84 @@
 - 既定で `./data/resources`（`blob_config.resources_dir` で変更可能）
 - テキスト/会話/ドキュメント/画像/音声/動画の入力元参照先として利用
 
+## 2.5 データモデル（データの持ち方・データ階層）
+
+`memU-ts` は、記憶を次の4エンティティで保持します。
+
+- `resources`  
+  入力リソース単位の情報を保持します（`url`, `modality`, `local_path`, `caption`, `embedding` など）。
+- `memory_items`  
+  リソースから抽出された記憶の最小単位です（`memory_type`, `summary`, `embedding` など）。
+- `memory_categories`  
+  記憶分類の辞書・要約です（`name`, `description`, `summary`, `embedding`）。
+- `category_items`  
+  `memory_items` と `memory_categories` の関連（多対多）を保持します。
+
+### エンティティ関係
+
+- 1つの `resource` から複数の `memory_item` が生成される（1対多）
+- 1つの `memory_item` は複数 `memory_category` に属し得る（多対多）
+- 多対多の実体は `category_items` で表現される
+
+### スコープ階層（分離境界）
+
+現在の標準的な分離モデルは、`workspace_id` を最上位にした階層です。
+
+- `workspace_id`（テナント境界、必須）
+  - `agent_id`（エージェント境界）
+  - `channel_id`（チャネル境界）
+  - `user_id`（エンドユーザー境界）
+  - `memory_purpose`（用途境界: role/knowledge/channel など）
+
+厳密にはDBの物理階層ではなく、各エンティティにスコープフィールドを持たせる論理分離です。  
+`where` 条件でこの階層を指定することで、同一DB上で安全に分離します。
+
+### レコードの共通フィールド
+
+4エンティティはいずれも以下の共通フィールドを持ちます。
+
+- `id`
+- `created_at`
+- `updated_at`
+- スコープフィールド（`workspace_id` など `user_model.fields` で定義された項目）
+
+### データ例（概念）
+
+`resource`:
+
+```json
+{
+  "id": "res-xxx",
+  "workspace_id": "ws-product",
+  "agent_id": "agent-ux",
+  "memory_purpose": "knowledge",
+  "url": "./data/resources/agent_ux.txt",
+  "modality": "text",
+  "local_path": "./data/resources/agent_ux.txt",
+  "caption": "UXの知識メモ"
+}
+```
+
+`memory_item`:
+
+```json
+{
+  "id": "item-xxx",
+  "workspace_id": "ws-product",
+  "agent_id": "agent-ux",
+  "memory_purpose": "knowledge",
+  "resource_id": "res-xxx",
+  "memory_type": "knowledge",
+  "summary": "モバイルではタッチターゲットを十分に確保する"
+}
+```
+
+### このモデルの意図
+
+- 記憶抽出・検索・削除のすべてで同一スコープ軸を使う
+- スコープをまたぐ検索は `retrieveMulti` で明示的に行う
+- スコープをまたぐ更新/削除は防止し、誤操作リスクを下げる
+
 ---
 
 ## 3. 使い方
@@ -163,12 +242,12 @@ const service = new MemoryService({
 await service.memorize({
   resource_url: "./data/resources/sample.txt",
   modality: "text",
-  user: { user_id: "user-001" }
+  user: { workspace_id: "ws-001", user_id: "user-001" }
 });
 
 const result = await service.retrieve({
   queries: [{ role: "user", content: { text: "このユーザーの特徴は？" } }],
-  where: { user_id: "user-001" }
+  where: { workspace_id: "ws-001", user_id: "user-001" }
 });
 
 console.log(result.items);
@@ -192,21 +271,21 @@ const service = new MemoryService({
 await service.memorize({
   resource_url: "./data/resources/agent_ux.txt",
   modality: "text",
-  user: { agent_id: "agent-ux", memory_purpose: "knowledge" }
+  user: { workspace_id: "ws-product", agent_id: "agent-ux", memory_purpose: "knowledge" }
 });
 
 // チャネル文脈
 await service.memorize({
   resource_url: "./data/resources/channel_discussion.txt",
   modality: "text",
-  user: { channel_id: "C-design", memory_purpose: "channel" }
+  user: { workspace_id: "ws-product", channel_id: "C-design", memory_purpose: "channel" }
 });
 
 const merged = await service.retrieveMulti({
   queries: [{ role: "user", content: { text: "改善提案を出して" } }],
   scopes: [
-    { label: "knowledge", where: { agent_id: "agent-ux", memory_purpose: "knowledge" }, weight: 1.0 },
-    { label: "channel", where: { channel_id: "C-design", memory_purpose: "channel" }, weight: 0.8 }
+    { label: "knowledge", where: { workspace_id: "ws-product", agent_id: "agent-ux", memory_purpose: "knowledge" }, weight: 1.0 },
+    { label: "channel", where: { workspace_id: "ws-product", channel_id: "C-design", memory_purpose: "channel" }, weight: 0.8 }
   ],
   top_k: 10
 });

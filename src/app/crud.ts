@@ -20,13 +20,16 @@ export class CRUDMixin {
     if (!user) {
       throw new Error("user_scope_required");
     }
+    if (typeof user.workspace_id !== "string" || !user.workspace_id.trim()) {
+      throw new Error("workspace_id_required");
+    }
     return user;
   }
 
   private _assert_item_scope_matches(item: Record<string, unknown>, userScope: Record<string, unknown>): void {
     for (const field of this.user_model.fields ?? []) {
       if (!Object.prototype.hasOwnProperty.call(userScope, field)) {
-        throw new Error(`user_scope_required:${field}`);
+        continue;
       }
       if (item[field] !== userScope[field]) {
         throw new Error(`scope_mismatch:${field}`);
@@ -161,8 +164,14 @@ export class CRUDMixin {
   }
 
   _normalize_where(where?: Record<string, unknown>): Record<string, unknown> {
-    if (!where) return {};
     const validFields = new Set(this.user_model.fields ?? []);
+    const requiresWorkspace = validFields.has("workspace_id");
+    if (!where) {
+      if (requiresWorkspace) {
+        throw new Error("workspace_id_required_in_where");
+      }
+      return {};
+    }
     const cleaned: Record<string, unknown> = {};
     for (const [rawKey, value] of Object.entries(where)) {
       if (value == null) continue;
@@ -171,6 +180,13 @@ export class CRUDMixin {
         throw new Error(`Unknown filter field '${field}' for current user scope`);
       }
       cleaned[rawKey] = value;
+    }
+    if (requiresWorkspace) {
+      const workspace = cleaned.workspace_id;
+      if (typeof workspace !== "string" || !workspace.trim()) {
+        throw new Error("workspace_id_required_in_where");
+      }
+      cleaned.workspace_id = workspace.trim();
     }
     return cleaned;
   }
@@ -242,7 +258,7 @@ export class CRUDMixin {
   }): Promise<Record<string, unknown>> {
     const ctx = this._get_context();
     const store = await this._get_database();
-    const userScope = params.user ? this.user_model.parse(params.user) : null;
+    const userScope = this._require_user_scope(params.user ? this.user_model.parse(params.user) : null);
     const scopeCtx = await (this as any)._ensure_categories_ready(ctx, store, userScope);
     const state: WorkflowState = {
       memory_payload: {
@@ -275,7 +291,7 @@ export class CRUDMixin {
     }
     const ctx = this._get_context();
     const store = await this._get_database();
-    const userScope = params.user ? this.user_model.parse(params.user) : null;
+    const userScope = this._require_user_scope(params.user ? this.user_model.parse(params.user) : null);
     const scopeCtx = await (this as any)._ensure_categories_ready(ctx, store, userScope);
     const state: WorkflowState = {
       memory_id: params.memory_id,
@@ -300,7 +316,7 @@ export class CRUDMixin {
   async delete_memory_item(params: { memory_id: string; user?: Record<string, unknown> | null }): Promise<Record<string, unknown>> {
     const ctx = this._get_context();
     const store = await this._get_database();
-    const userScope = params.user ? this.user_model.parse(params.user) : null;
+    const userScope = this._require_user_scope(params.user ? this.user_model.parse(params.user) : null);
     const scopeCtx = await (this as any)._ensure_categories_ready(ctx, store, userScope);
     const state: WorkflowState = {
       memory_id: params.memory_id,

@@ -103,10 +103,23 @@ export interface UserModel {
   parse(input?: Record<string, unknown> | null): Record<string, unknown>;
 }
 
+const requireWorkspaceId = (input?: Record<string, unknown> | null): string => {
+  const value = input?.workspace_id;
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error("workspace_id_required");
+  }
+  return value.trim();
+};
+
 export const DefaultUserModel: UserModel = {
-  fields: ["user_id"],
+  fields: ["workspace_id", "user_id"],
   parse(input?: Record<string, unknown> | null): Record<string, unknown> {
-    return input ? { ...input } : {};
+    const workspaceId = requireWorkspaceId(input);
+    const parsed: Record<string, unknown> = { workspace_id: workspaceId };
+    if (typeof input?.user_id === "string" && input.user_id.trim()) {
+      parsed.user_id = input.user_id.trim();
+    }
+    return parsed;
   }
 };
 
@@ -115,15 +128,24 @@ export const DefaultUserModel: UserModel = {
  * share a single data store with isolated memories.
  *
  * Scoping fields:
+ *  - workspace_id: Tenant/workspace boundary (required)
  *  - agent_id: Identifies the AI agent
  *  - channel_id: Identifies the communication channel (e.g. Slack channel)
  *  - user_id: Identifies the end user interacting with the agent
  *  - memory_purpose: Classifies the kind of memory (e.g. "role", "knowledge", "channel", "user_understanding")
  */
 export const MultiAgentUserModel: UserModel = {
-  fields: ["agent_id", "channel_id", "user_id", "memory_purpose"],
+  fields: ["workspace_id", "agent_id", "channel_id", "user_id", "memory_purpose"],
   parse(input?: Record<string, unknown> | null): Record<string, unknown> {
-    return input ? { ...input } : {};
+    const workspaceId = requireWorkspaceId(input);
+    const parsed: Record<string, unknown> = { workspace_id: workspaceId };
+    for (const field of ["agent_id", "channel_id", "user_id", "memory_purpose"]) {
+      const value = input?.[field];
+      if (typeof value === "string" && value.trim()) {
+        parsed[field] = value.trim();
+      }
+    }
+    return parsed;
   }
 };
 

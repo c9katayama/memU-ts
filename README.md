@@ -57,7 +57,7 @@ const service = new MemoryService({
 await service.memorize({
   resource_url: "./data/conversation.txt",
   modality: "text",
-  user: { user_id: "user-001" }
+  user: { workspace_id: "ws-001", user_id: "user-001" }
 });
 
 // 3. 記憶を検索する
@@ -65,7 +65,7 @@ const result = await service.retrieve({
   queries: [
     { role: "user", content: { text: "ユーザーの趣味は何？" } }
   ],
-  where: { user_id: "user-001" }
+  where: { workspace_id: "ws-001", user_id: "user-001" }
 });
 
 console.log(result.items);
@@ -110,10 +110,11 @@ const service = new MemoryService({
 });
 ```
 
-`MultiAgentUserModel` は以下の 4 つのスコープフィールドを持ちます:
+`MultiAgentUserModel` は以下の 5 つのスコープフィールドを持ちます:
 
 | フィールド | 用途 | 例 |
 |---|---|---|
+| `workspace_id` | ワークスペース（テナント）の識別子 | `"ws-product"` |
 | `agent_id` | エージェントの識別子 | `"agent-ux"`, `"agent-pm"` |
 | `channel_id` | チャネルの識別子 | `"C-product-design"` |
 | `user_id` | エンドユーザーの識別子 | `"user-yamada"` |
@@ -126,21 +127,21 @@ const service = new MemoryService({
 await service.memorize({
   resource_url: "./agents/ux_expert_role.txt",
   modality: "text",
-  user: { agent_id: "agent-ux", memory_purpose: "role" }
+  user: { workspace_id: "ws-product", agent_id: "agent-ux", memory_purpose: "role" }
 });
 
 // エージェントの専門知識を記憶
 await service.memorize({
   resource_url: "./agents/ux_knowledge.txt",
   modality: "text",
-  user: { agent_id: "agent-ux", memory_purpose: "knowledge" }
+  user: { workspace_id: "ws-product", agent_id: "agent-ux", memory_purpose: "knowledge" }
 });
 
 // チャネルの議論を記憶（エージェント横断で共有）
 await service.memorize({
   resource_url: "./channels/product_design_discussion.txt",
   modality: "text",
-  user: { channel_id: "C-product-design", memory_purpose: "channel" }
+  user: { workspace_id: "ws-product", channel_id: "C-product-design", memory_purpose: "channel" }
 });
 ```
 
@@ -155,11 +156,11 @@ const result = await service.retrieveMulti({
   ],
   scopes: [
     // エージェント自身の知識 (weight: 1.0)
-    { label: "knowledge", where: { agent_id: "agent-ux", memory_purpose: "knowledge" }, weight: 1.0 },
+    { label: "knowledge", where: { workspace_id: "ws-product", agent_id: "agent-ux", memory_purpose: "knowledge" }, weight: 1.0 },
     // チャネルの議論コンテキスト (weight: 0.8)
-    { label: "channel",   where: { channel_id: "C-product-design" }, weight: 0.8 },
+    { label: "channel",   where: { workspace_id: "ws-product", channel_id: "C-product-design" }, weight: 0.8 },
     // エージェントのロール定義 (weight: 0.7)
-    { label: "role",      where: { agent_id: "agent-ux", memory_purpose: "role" }, weight: 0.7 }
+    { label: "role",      where: { workspace_id: "ws-product", agent_id: "agent-ux", memory_purpose: "role" }, weight: 0.7 }
   ],
   top_k: 10
 });
@@ -211,17 +212,17 @@ User: "@agent-ux ダッシュボードの改善案を教えて"
 
 ```typescript
 // 一覧取得
-const items = await service.list_memory_items({ user_id: "user-001" });
+const items = await service.list_memory_items({ workspace_id: "ws-001", user_id: "user-001" });
 
 // カテゴリ一覧
-const categories = await service.list_memory_categories({ user_id: "user-001" });
+const categories = await service.list_memory_categories({ workspace_id: "ws-001", user_id: "user-001" });
 
 // 手動でメモリアイテムを作成
 await service.create_memory_item({
   memory_type: "knowledge",
   memory_content: "ユーザーは毎朝コーヒーを飲む",
   memory_categories: ["preferences"],
-  user: { user_id: "user-001" }
+  user: { workspace_id: "ws-001", user_id: "user-001" }
 });
 
 // メモリアイテムを更新
@@ -234,7 +235,7 @@ await service.update_memory_item({
 await service.delete_memory_item({ memory_id: "item-uuid" });
 
 // 特定ユーザーの記憶を全削除
-await service.clear_memory({ user_id: "user-001" });
+await service.clear_memory({ workspace_id: "ws-001", user_id: "user-001" });
 ```
 
 ---
@@ -285,8 +286,8 @@ app.event("app_mention", async ({ event, say }) => {
   const memories = await memory.retrieveMulti({
     queries: [{ role: "user", content: { text: query } }],
     scopes: [
-      { label: "knowledge", where: { agent_id: AGENT_ID, memory_purpose: "knowledge" }, weight: 1.0 },
-      { label: "channel",   where: { channel_id: channelId, memory_purpose: "channel" }, weight: 0.8 }
+      { label: "knowledge", where: { workspace_id: "ws-slack", agent_id: AGENT_ID, memory_purpose: "knowledge" }, weight: 1.0 },
+      { label: "channel",   where: { workspace_id: "ws-slack", channel_id: channelId, memory_purpose: "channel" }, weight: 0.8 }
     ],
     top_k: 5
   });
@@ -314,7 +315,7 @@ app.event("message", async ({ event }) => {
   await memory.memorize({
     resource_url: tmpFile,
     modality: "text",
-    user: { channel_id: channelId, memory_purpose: "channel" }
+    user: { workspace_id: "ws-slack", channel_id: channelId, memory_purpose: "channel" }
   });
 });
 ```
@@ -330,7 +331,7 @@ const memory = new MemoryService({ /* 設定 */ });
 async function memoryRetrieveNode(state: { query: string; userId: string }) {
   const result = await memory.retrieve({
     queries: [{ role: "user", content: { text: state.query } }],
-    where: { user_id: state.userId }
+    where: { workspace_id: "ws-langgraph", user_id: state.userId }
   });
   return { ...state, memories: result.items };
 }
@@ -341,7 +342,7 @@ async function memorySaveNode(state: { conversation: string; userId: string }) {
   await memory.memorize({
     resource_url: tmpFile,
     modality: "conversation",
-    user: { user_id: state.userId }
+    user: { workspace_id: "ws-langgraph", user_id: state.userId }
   });
   return state;
 }

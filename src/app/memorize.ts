@@ -40,12 +40,22 @@ export class MemorizeMixin {
   declare _model_dump_without_embeddings: (obj: any) => Record<string, unknown>;
   declare _extract_json_blob: (raw: string) => string;
   declare _escape_prompt_value: (value: string) => string;
-  declare user_model: { parse(input?: Record<string, unknown> | null): Record<string, unknown> };
+  declare user_model: { fields: string[]; parse(input?: Record<string, unknown> | null): Record<string, unknown> };
+
+  private _require_workspace_scope(user: Record<string, unknown> | null | undefined): Record<string, unknown> {
+    if (!user) {
+      throw new Error("user_scope_required");
+    }
+    if (typeof user.workspace_id !== "string" || !user.workspace_id.trim()) {
+      throw new Error("workspace_id_required");
+    }
+    return user;
+  }
 
   async memorize(params: { resource_url: string; modality: string; user?: Record<string, unknown> | null }): Promise<Record<string, unknown>> {
     const ctx = this._get_context();
     const store = await this._get_database();
-    const userScope = params.user ? this.user_model.parse(params.user) : null;
+    const userScope = this._require_workspace_scope(params.user ? this.user_model.parse(params.user) : null);
     const scopeCtx = await this._ensure_categories_ready(ctx, store, userScope ?? undefined);
 
     const memoryTypes = this._resolve_memory_types();

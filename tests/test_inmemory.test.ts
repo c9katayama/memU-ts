@@ -29,7 +29,7 @@ describe("MemoryService (in-memory)", () => {
       const memory = await service.memorize({
         resource_url: filePath,
         modality: "text",
-        user: { user_id: "123" }
+        user: { workspace_id: "ws-test", user_id: "123" }
       });
 
       expect(memory).toBeDefined();
@@ -40,7 +40,7 @@ describe("MemoryService (in-memory)", () => {
         { role: "user", content: { text: "What are they" } }
       ];
 
-      const result = await service.retrieve({ queries, where: { user_id: "123" } });
+      const result = await service.retrieve({ queries, where: { workspace_id: "ws-test", user_id: "123" } });
       expect(result).toBeDefined();
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });

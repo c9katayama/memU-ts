@@ -130,8 +130,14 @@ export class RetrieveMixin {
   }
 
   _normalize_where(where?: Record<string, unknown>): Record<string, unknown> {
-    if (!where) return {};
     const validFields = new Set(this.user_model.fields ?? []);
+    const requiresWorkspace = validFields.has("workspace_id");
+    if (!where) {
+      if (requiresWorkspace) {
+        throw new Error("workspace_id_required_in_where");
+      }
+      return {};
+    }
     const cleaned: Record<string, unknown> = {};
     for (const [rawKey, value] of Object.entries(where)) {
       if (value == null) continue;
@@ -140,6 +146,13 @@ export class RetrieveMixin {
         throw new Error(`Unknown filter field '${field}' for current user scope`);
       }
       cleaned[rawKey] = value;
+    }
+    if (requiresWorkspace) {
+      const workspace = cleaned.workspace_id;
+      if (typeof workspace !== "string" || !workspace.trim()) {
+        throw new Error("workspace_id_required_in_where");
+      }
+      cleaned.workspace_id = workspace.trim();
     }
     return cleaned;
   }

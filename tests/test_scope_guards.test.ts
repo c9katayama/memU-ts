@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { MemoryService, MultiAgentUserModel } from "../src/index.js";
 
 const scopeA = {
+  workspace_id: "ws-1",
   agent_id: "agent-a",
   channel_id: "channel-a",
   user_id: "user-a",
@@ -9,6 +10,7 @@ const scopeA = {
 };
 
 const scopeB = {
+  workspace_id: "ws-1",
   agent_id: "agent-b",
   channel_id: "channel-b",
   user_id: "user-b",
@@ -107,6 +109,25 @@ describe("CRUD scope guard", () => {
   });
 });
 
+describe("Workspace scope requirement", () => {
+  it("retrieve は workspace_id が無い where を拒否する", async () => {
+    const service = createService(false);
+    await expect(
+      service.retrieve({
+        queries: [{ role: "user", content: { text: "hello" } }],
+        where: { user_id: "user-a" }
+      })
+    ).rejects.toThrow("workspace_id_required_in_where");
+  });
+
+  it("list_memory_items は workspace_id が無い where を拒否する", async () => {
+    const service = createService(false);
+    await expect(
+      service.list_memory_items({ agent_id: "agent-a" })
+    ).rejects.toThrow("workspace_id_required_in_where");
+  });
+});
+
 describe("Category initialization is isolated per scope", () => {
   it("同名カテゴリでもスコープごとに独立した category_id が割り当てられる", async () => {
     const service = createService(true);
@@ -136,8 +157,8 @@ describe("Category initialization is isolated per scope", () => {
     expect(scopeCtxB.category_ids).toHaveLength(1);
     expect(scopeCtxA.category_ids[0]).not.toBe(scopeCtxB.category_ids[0]);
 
-    const categoriesA = await service.list_memory_categories({ agent_id: scopeA.agent_id });
-    const categoriesB = await service.list_memory_categories({ agent_id: scopeB.agent_id });
+    const categoriesA = await service.list_memory_categories({ workspace_id: scopeA.workspace_id, agent_id: scopeA.agent_id });
+    const categoriesB = await service.list_memory_categories({ workspace_id: scopeB.workspace_id, agent_id: scopeB.agent_id });
 
     expect((categoriesA.categories as unknown[]).length).toBe(1);
     expect((categoriesB.categories as unknown[]).length).toBe(1);
