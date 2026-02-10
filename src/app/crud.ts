@@ -16,6 +16,24 @@ export class CRUDMixin {
   declare _escape_prompt_value: (value: string) => string;
   declare user_model: { fields: string[]; parse(input?: Record<string, unknown> | null): Record<string, unknown> };
 
+  private _require_user_scope(user: Record<string, unknown> | null | undefined): Record<string, unknown> {
+    if (!user) {
+      throw new Error("user_scope_required");
+    }
+    return user;
+  }
+
+  private _assert_item_scope_matches(item: Record<string, unknown>, userScope: Record<string, unknown>): void {
+    for (const field of this.user_model.fields ?? []) {
+      if (!Object.prototype.hasOwnProperty.call(userScope, field)) {
+        throw new Error(`user_scope_required:${field}`);
+      }
+      if (item[field] !== userScope[field]) {
+        throw new Error(`scope_mismatch:${field}`);
+      }
+    }
+  }
+
   async list_memory_items(where?: Record<string, unknown> | null): Promise<Record<string, unknown>> {
     const ctx = this._get_context();
     const store = await this._get_database();
@@ -225,7 +243,7 @@ export class CRUDMixin {
     const ctx = this._get_context();
     const store = await this._get_database();
     const userScope = params.user ? this.user_model.parse(params.user) : null;
-    await (this as any)._ensure_categories_ready(ctx, store, userScope);
+    const scopeCtx = await (this as any)._ensure_categories_ready(ctx, store, userScope);
     const state: WorkflowState = {
       memory_payload: {
         type: params.memory_type,
@@ -234,7 +252,7 @@ export class CRUDMixin {
       },
       ctx,
       store,
-      category_ids: [...ctx.category_ids],
+      category_ids: [...scopeCtx.category_ids],
       user: userScope
     };
     const result = await this._run_workflow("patch_create", state);
@@ -258,7 +276,7 @@ export class CRUDMixin {
     const ctx = this._get_context();
     const store = await this._get_database();
     const userScope = params.user ? this.user_model.parse(params.user) : null;
-    await (this as any)._ensure_categories_ready(ctx, store, userScope);
+    const scopeCtx = await (this as any)._ensure_categories_ready(ctx, store, userScope);
     const state: WorkflowState = {
       memory_id: params.memory_id,
       memory_payload: {
@@ -268,7 +286,7 @@ export class CRUDMixin {
       },
       ctx,
       store,
-      category_ids: [...ctx.category_ids],
+      category_ids: [...scopeCtx.category_ids],
       user: userScope
     };
     const result = await this._run_workflow("patch_update", state);
@@ -283,12 +301,12 @@ export class CRUDMixin {
     const ctx = this._get_context();
     const store = await this._get_database();
     const userScope = params.user ? this.user_model.parse(params.user) : null;
-    await (this as any)._ensure_categories_ready(ctx, store, userScope);
+    const scopeCtx = await (this as any)._ensure_categories_ready(ctx, store, userScope);
     const state: WorkflowState = {
       memory_id: params.memory_id,
       ctx,
       store,
-      category_ids: [...ctx.category_ids],
+      category_ids: [...scopeCtx.category_ids],
       user: userScope
     };
     const result = await this._run_workflow("patch_delete", state);
@@ -433,6 +451,8 @@ export class CRUDMixin {
     const categoryUpdates: Record<string, [string | null, string | null]> = {};
     const item = await store.memory_item_repo.getItem(memoryId);
     if (!item) throw new Error(`Memory item with id ${memoryId} not found`);
+    const userScope = this._require_user_scope(user);
+    this._assert_item_scope_matches(item as Record<string, unknown>, userScope);
     const oldContent = item.summary;
     const oldItemCategories = await store.category_item_repo.getItemCategories(memoryId);
     const mappedOldCatIds = oldItemCategories.map((cat) => cat.category_id);
@@ -474,6 +494,9 @@ export class CRUDMixin {
     const categoryUpdates: Record<string, [string | null, string | null]> = {};
     const item = await store.memory_item_repo.getItem(memoryId);
     if (!item) throw new Error(`Memory item with id ${memoryId} not found`);
+    const user = state.user as Record<string, unknown> | null;
+    const userScope = this._require_user_scope(user);
+    this._assert_item_scope_matches(item as Record<string, unknown>, userScope);
     const itemCategories = await store.category_item_repo.getItemCategories(memoryId);
     for (const cat of itemCategories) {
       categoryUpdates[cat.category_id] = [item.summary, null];

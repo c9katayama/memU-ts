@@ -15,6 +15,14 @@ export interface Context {
   category_ids: string[];
   category_name_to_id: Record<string, string>;
   category_init_task?: Promise<void> | null;
+  categories_by_scope?: Record<string, ScopeCategoryContext>;
+}
+
+export interface ScopeCategoryContext {
+  categories_ready: boolean;
+  category_ids: string[];
+  category_name_to_id: Record<string, string>;
+  category_init_task?: Promise<void> | null;
 }
 
 export class MemorizeMixin {
@@ -38,7 +46,7 @@ export class MemorizeMixin {
     const ctx = this._get_context();
     const store = await this._get_database();
     const userScope = params.user ? this.user_model.parse(params.user) : null;
-    await this._ensure_categories_ready(ctx, store, userScope ?? undefined);
+    const scopeCtx = await this._ensure_categories_ready(ctx, store, userScope ?? undefined);
 
     const memoryTypes = this._resolve_memory_types();
 
@@ -49,7 +57,7 @@ export class MemorizeMixin {
       categories_prompt_str: this._category_prompt_str,
       ctx,
       store,
-      category_ids: [...ctx.category_ids],
+      category_ids: [...scopeCtx.category_ids],
       user: userScope
     };
 
@@ -478,30 +486,80 @@ export class MemorizeMixin {
   }
 
   private _start_category_initialization(ctx: Context, store: Database): void {
-    if (ctx.categories_ready) return;
-    ctx.category_init_task = this._initialize_categories(ctx, store);
+    const defaultScope = this._get_scope_context(ctx, null);
+    if (defaultScope.categories_ready) return;
+    defaultScope.category_init_task = this._initialize_categories(defaultScope, store);
   }
 
-  protected async _ensure_categories_ready(ctx: Context, store: Database, userScope?: Record<string, unknown> | null): Promise<void> {
-    if (ctx.categories_ready) return;
-    if (ctx.category_init_task) {
-      await ctx.category_init_task;
-      ctx.category_init_task = null;
-      return;
+  private _scope_key(user?: Record<string, unknown> | null): string {
+    const fields = this.user_model.fields ?? [];
+    const normalized: Record<string, unknown> = {};
+    for (const field of fields) {
+      if (user && Object.prototype.hasOwnProperty.call(user, field)) {
+        const value = user[field];
+        if (value != null) {
+          normalized[field] = value;
+        }
+      }
     }
-    await this._initialize_categories(ctx, store, userScope ?? undefined);
+    const ordered = Object.keys(normalized)
+      .sort()
+      .reduce<Record<string, unknown>>((acc, key) => {
+        acc[key] = normalized[key];
+        return acc;
+      }, {});
+    return JSON.stringify(ordered);
   }
 
-  private async _initialize_categories(ctx: Context, store: Database, user?: Record<string, unknown> | null): Promise<void> {
-    if (ctx.categories_ready) return;
+  private _get_scope_context(ctx: Context, user?: Record<string, unknown> | null): ScopeCategoryContext {
+    const key = this._scope_key(user ?? undefined);
+    if (!ctx.categories_by_scope) {
+      ctx.categories_by_scope = {};
+    }
+    const existing = ctx.categories_by_scope[key];
+    if (existing) {
+      return existing;
+    }
+    const created: ScopeCategoryContext = {
+      categories_ready: false,
+      category_ids: [],
+      category_name_to_id: {},
+      category_init_task: null
+    };
+    ctx.categories_by_scope[key] = created;
+    return created;
+  }
+
+  protected async _ensure_categories_ready(
+    ctx: Context,
+    store: Database,
+    userScope?: Record<string, unknown> | null
+  ): Promise<ScopeCategoryContext> {
+    const scopeCtx = this._get_scope_context(ctx, userScope ?? undefined);
+    if (scopeCtx.categories_ready) return scopeCtx;
+    if (scopeCtx.category_init_task) {
+      await scopeCtx.category_init_task;
+      scopeCtx.category_init_task = null;
+      return scopeCtx;
+    }
+    await this._initialize_categories(scopeCtx, store, userScope ?? undefined);
+    return scopeCtx;
+  }
+
+  private async _initialize_categories(
+    scopeCtx: ScopeCategoryContext,
+    store: Database,
+    user?: Record<string, unknown> | null
+  ): Promise<void> {
+    if (scopeCtx.categories_ready) return;
     if (!this.category_configs.length) {
-      ctx.categories_ready = true;
+      scopeCtx.categories_ready = true;
       return;
     }
     const catTexts = this.category_configs.map((cfg) => this._category_embedding_text(cfg));
     const catVecs = await this._get_llm_client("embedding").embed(catTexts);
-    ctx.category_ids = [];
-    ctx.category_name_to_id = {};
+    scopeCtx.category_ids = [];
+    scopeCtx.category_name_to_id = {};
     for (let idx = 0; idx < this.category_configs.length; idx += 1) {
       const cfg = this.category_configs[idx];
       const vec = catVecs[idx];
@@ -513,10 +571,10 @@ export class MemorizeMixin {
         embedding: vec,
         user_data: { ...(user ?? {}) }
       });
-      ctx.category_ids.push(cat.id);
-      ctx.category_name_to_id[name.toLowerCase()] = cat.id;
+      scopeCtx.category_ids.push(cat.id);
+      scopeCtx.category_name_to_id[name.toLowerCase()] = cat.id;
     }
-    ctx.categories_ready = true;
+    scopeCtx.categories_ready = true;
   }
 
   private _category_embedding_text(cat: CategoryConfig): string {
@@ -592,20 +650,22 @@ export class MemorizeMixin {
         const client = llm_client ?? this._get_llm_client();
         const [transcribed] = await client.transcribe(localPath);
         return typeof transcribed === "string" ? transcribed : String(transcribed ?? "");
-      } catch {
-        return null;
+      } catch (error) {
+        console.error("[Memorize] Failed to transcribe audio resource", { localPath, error });
+        throw error;
       }
     }
 
     if (textExts.has(fileExt)) {
       try {
         return await fs.readFile(localPath, "utf-8");
-      } catch {
-        return null;
+      } catch (error) {
+        console.error("[Memorize] Failed to read text transcription resource", { localPath, error });
+        throw error;
       }
     }
 
-    return null;
+    throw new Error(`Unsupported audio source extension '${fileExt}' for '${localPath}'`);
   }
 
   private _modality_requires_text(modality: string): boolean {
@@ -668,15 +728,16 @@ export class MemorizeMixin {
       const client = llm_client ?? this._get_llm_client();
       const response = await client.summarize(prompt, { system_prompt: null });
       return response?.trim?.() ?? null;
-    } catch {
-      return null;
+    } catch (error) {
+      console.error("[Memorize] Failed to summarize conversation segment", { error });
+      throw error;
     }
   }
 
   private async _preprocess_video(localPath: string, template: string, llm_client?: any): Promise<Array<Record<string, string | null>>> {
     try {
       if (!VideoFrameExtractor.isFfmpegAvailable()) {
-        return [{ text: null, caption: null }];
+        throw new Error("ffmpeg_not_available");
       }
       const framePath = await VideoFrameExtractor.extractMiddleFrame(localPath);
       try {
@@ -691,8 +752,9 @@ export class MemorizeMixin {
           // ignore
         }
       }
-    } catch {
-      return [{ text: null, caption: null }];
+    } catch (error) {
+      console.error("[Memorize] Failed to preprocess video resource", { localPath, error });
+      throw error;
     }
   }
 

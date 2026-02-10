@@ -32,12 +32,14 @@ export const buildDatabase = async (config: DatabaseConfig, userModel: UserModel
       throw new Error("Postgres DSN is required");
     }
     const { PostgresStore } = await import("./postgres/postgres.js");
-    return new PostgresStore({
+    const store = new PostgresStore({
       dsn: config.metadata_store.dsn,
       ddl_mode: config.metadata_store.ddl_mode,
       scopeFields,
       vector_provider: config.vector_index?.provider ?? null
     });
+    await store.waitUntilReady();
+    return store;
   }
 
   throw new Error(`Unknown metadata_store provider '${provider}'`);

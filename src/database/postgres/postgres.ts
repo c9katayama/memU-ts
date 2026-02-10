@@ -27,6 +27,7 @@ export class PostgresStore implements DatabaseInterface {
   private readonly pool: Pool;
   private readonly state: DatabaseState;
   private readonly useVector: boolean;
+  private readonly readyPromise: Promise<void>;
 
   constructor(config: PostgresConfig) {
     this.pool = new Pool({ connectionString: config.dsn });
@@ -37,7 +38,7 @@ export class PostgresStore implements DatabaseInterface {
     this.categories = this.state.categories;
     this.relations = this.state.relations;
 
-    const initPromise = this.ensureSchema(config.scopeFields, config.ddl_mode ?? "create").then(async () => {
+    this.readyPromise = this.ensureSchema(config.scopeFields, config.ddl_mode ?? "create").then(async () => {
       await this.resource_repo.loadExisting();
       await this.memory_category_repo.loadExisting();
       await this.memory_item_repo.loadExisting();
@@ -49,7 +50,11 @@ export class PostgresStore implements DatabaseInterface {
     this.memory_item_repo = new PostgresMemoryItemRepository(this.pool, this.state, config.scopeFields, this.useVector);
     this.category_item_repo = new PostgresCategoryItemRepository(this.pool, this.state, config.scopeFields);
 
-    void initPromise;
+    void this.readyPromise;
+  }
+
+  async waitUntilReady(): Promise<void> {
+    await this.readyPromise;
   }
 
   private async ensureSchema(scopeFields: string[], ddlMode: "create" | "validate"): Promise<void> {
@@ -165,6 +170,7 @@ export class PostgresStore implements DatabaseInterface {
   }
 
   async close(): Promise<void> {
+    await this.readyPromise.catch(() => undefined);
     await this.pool.end();
   }
 }

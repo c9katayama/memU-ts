@@ -72,7 +72,13 @@ export class MemoryService {
     this.category_configs = [...(this.memorize_config.memory_categories ?? [])];
     this.category_config_map = Object.fromEntries(this.category_configs.map((cfg: any) => [cfg.name, cfg]));
     this._category_prompt_str = this._format_categories_for_prompt(this.category_configs);
-    this._context = { categories_ready: this.category_configs.length === 0, category_ids: [], category_name_to_id: {}, category_init_task: null };
+    this._context = {
+      categories_ready: this.category_configs.length === 0,
+      category_ids: [],
+      category_name_to_id: {},
+      category_init_task: null,
+      categories_by_scope: {}
+    };
 
     // データベースの遅延初期化を開始（動的 import により native モジュールの
     // 不要なロードを回避する。初回の _get_database() 呼び出し前に完了する）
