@@ -72,6 +72,7 @@ export class SQLiteStore implements DatabaseInterface {
         url TEXT NOT NULL,
         modality TEXT NOT NULL,
         local_path TEXT NOT NULL,
+        preprocessed_path TEXT,
         caption TEXT,
         embedding_json TEXT${scopeSegment}
       )`,
@@ -160,6 +161,18 @@ export class SQLiteStore implements DatabaseInterface {
           "CREATE UNIQUE INDEX IF NOT EXISTS idx_category_items_unique ON category_items (item_id, category_id)"
         )
         .run();
+    }
+
+    this.ensureColumnExists("resources", "preprocessed_path", "TEXT");
+  }
+
+  private ensureColumnExists(table: string, column: string, typeDef: string): void {
+    const columns = this.db
+      .prepare(`PRAGMA table_info(${table})`)
+      .all() as Array<{ name: string }>;
+    const exists = columns.some((col) => col.name === column);
+    if (!exists) {
+      this.db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${typeDef}`).run();
     }
   }
 

@@ -43,6 +43,7 @@ export class InMemoryResourceRepository implements ResourceRepo {
     url: string;
     modality: string;
     local_path: string;
+    preprocessed_path?: string | null;
     caption?: string | null;
     embedding?: number[] | null;
     user_data?: Record<string, unknown>;
@@ -52,6 +53,7 @@ export class InMemoryResourceRepository implements ResourceRepo {
       url: params.url,
       modality: params.modality,
       local_path: params.local_path,
+      preprocessed_path: params.preprocessed_path ?? null,
       caption: params.caption ?? null,
       embedding: params.embedding ?? null,
       ...(params.user_data ?? {})
@@ -65,6 +67,7 @@ export class InMemoryResourceRepository implements ResourceRepo {
     url?: string;
     modality?: string;
     local_path?: string;
+    preprocessed_path?: string | null;
     caption?: string | null;
     embedding?: number[] | null;
   }): Resource {
@@ -77,6 +80,7 @@ export class InMemoryResourceRepository implements ResourceRepo {
       url: params.url ?? existing.url,
       modality: params.modality ?? existing.modality,
       local_path: params.local_path ?? existing.local_path,
+      preprocessed_path: params.preprocessed_path ?? existing.preprocessed_path ?? null,
       caption: params.caption ?? existing.caption ?? null,
       embedding: params.embedding ?? existing.embedding ?? null,
       updated_at: new Date()

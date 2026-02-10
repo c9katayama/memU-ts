@@ -68,6 +68,7 @@ export class PostgresStore implements DatabaseInterface {
         url TEXT NOT NULL,
         modality TEXT NOT NULL,
         local_path TEXT NOT NULL,
+        preprocessed_path TEXT,
         caption TEXT,
         embedding VECTOR${scopeSegment}
       )`,
@@ -136,6 +137,10 @@ export class PostgresStore implements DatabaseInterface {
   }
 
   private async migrateLegacySchema(): Promise<void> {
+    if (!(await this.columnExists("resources", "preprocessed_path"))) {
+      await this.pool.query("ALTER TABLE resources ADD COLUMN IF NOT EXISTS preprocessed_path TEXT");
+    }
+
     const resourceHasLegacy = await this.columnExists("resources", "embedding_json");
     if (resourceHasLegacy && !(await this.columnExists("resources", "embedding"))) {
       await this.pool.query("ALTER TABLE resources ADD COLUMN IF NOT EXISTS embedding VECTOR");

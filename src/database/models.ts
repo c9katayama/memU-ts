@@ -12,6 +12,7 @@ export interface Resource extends BaseRecord {
   url: string;
   modality: string;
   local_path: string;
+  preprocessed_path?: string | null;
   caption?: string | null;
   embedding?: number[] | null;
   [key: string]: unknown;

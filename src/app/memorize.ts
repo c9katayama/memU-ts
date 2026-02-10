@@ -27,6 +27,12 @@ export interface ScopeCategoryContext {
 
 export class MemorizeMixin {
   declare memorize_config: MemorizeConfig;
+  declare blob_config: {
+    resources_dir: string;
+    preprocessed_dir: string;
+    keep_imported_resource_after_memorize: boolean;
+    keep_preprocessed_data_after_memorize: boolean;
+  };
   declare category_configs: CategoryConfig[];
   declare category_config_map: Record<string, CategoryConfig>;
   declare _category_prompt_str: string;
@@ -140,6 +146,14 @@ export class MemorizeMixin {
         requires: new Set(["resources", "items", "relations", "ctx", "store", "category_ids"]),
         produces: new Set(["response"]),
         capabilities: new Set()
+      }),
+      new WorkflowStep({
+        step_id: "cleanup_artifacts",
+        role: "cleanup",
+        handler: this._memorize_cleanup_artifacts.bind(this),
+        requires: new Set(["local_path"]),
+        produces: new Set(),
+        capabilities: new Set(["io"])
       })
     ];
   }
@@ -170,7 +184,24 @@ export class MemorizeMixin {
       modality: state.modality as string,
       llm_client: llmClient
     });
-    return { ...state, preprocessed_resources: preprocessed.length ? preprocessed : [{ text: state.raw_text, caption: null }] };
+    const preprocessedResources = preprocessed.length
+      ? preprocessed
+      : [{ text: (state.raw_text as string | null) ?? null, caption: null }];
+    let preprocessedPath: string | null = null;
+    if (this.blob_config.keep_preprocessed_data_after_memorize) {
+      preprocessedPath = await this._persist_preprocessed_data({
+        localPath: state.local_path as string,
+        sourceUrl: state.resource_url as string,
+        modality: state.modality as string,
+        preprocessedResources,
+        user: (state.user as Record<string, unknown>) ?? {}
+      });
+    }
+    return {
+      ...state,
+      preprocessed_resources: preprocessedResources,
+      preprocessed_path: preprocessedPath
+    };
   }
 
   private async _memorize_extract_items(state: WorkflowState, stepContext: any): Promise<WorkflowState> {
@@ -221,6 +252,7 @@ export class MemorizeMixin {
         resource_url: plan.resource_url,
         modality,
         local_path: localPath,
+        preprocessed_path: state.preprocessed_path as string | null,
         caption: plan.caption,
         store,
         embed_client: embedClient,
@@ -275,6 +307,21 @@ export class MemorizeMixin {
     return { ...state, response };
   }
 
+  private async _memorize_cleanup_artifacts(state: WorkflowState): Promise<WorkflowState> {
+    const localPath = state.local_path as string | null;
+    if (!this.blob_config.keep_imported_resource_after_memorize && localPath) {
+      try {
+        await fs.unlink(localPath);
+      } catch (error: any) {
+        if (error?.code !== "ENOENT") {
+          console.error("[Memorize] Failed to cleanup imported resource", { localPath, error });
+          throw error;
+        }
+      }
+    }
+    return state;
+  }
+
   private _segment_resource_url(baseUrl: string, idx: number, totalSegments: number): string {
     if (totalSegments <= 1) return baseUrl;
     const parsed = path.parse(baseUrl);
@@ -291,6 +338,7 @@ export class MemorizeMixin {
     resource_url: string;
     modality: string;
     local_path: string;
+    preprocessed_path?: string | null;
     caption?: string | null;
     store: Database;
     embed_client?: any;
@@ -307,11 +355,74 @@ export class MemorizeMixin {
       url: params.resource_url,
       modality: params.modality,
       local_path: params.local_path,
+      preprocessed_path: params.preprocessed_path ?? null,
       caption: captionText,
       embedding: captionEmbedding,
       user_data: { ...(params.user ?? {}) }
     });
     return res as Resource;
+  }
+
+  private _scope_path_fragment(user: Record<string, unknown>): string {
+    const fields = this.user_model.fields ?? [];
+    const parts = fields.map((field) => {
+      const raw = user[field];
+      const value = (typeof raw === "string" && raw.trim()) ? raw.trim() : "_";
+      const safe = value.replace(/[^a-zA-Z0-9._-]/g, "_");
+      return `${field}=${safe}`;
+    });
+    return parts.join("/");
+  }
+
+  private _preprocessed_filename(localPath: string): string {
+    const base = path.basename(localPath);
+    return `${base}.md`;
+  }
+
+  private _to_preprocessed_markdown(params: {
+    sourceUrl: string;
+    localPath: string;
+    modality: string;
+    preprocessedResources: Array<Record<string, string | null>>;
+  }): string {
+    const lines: string[] = [
+      "# Preprocessed Resource",
+      "",
+      `- source_url: ${params.sourceUrl}`,
+      `- local_path: ${params.localPath}`,
+      `- modality: ${params.modality}`,
+      `- created_at: ${new Date().toISOString()}`,
+      "",
+      "## Segments",
+      ""
+    ];
+    params.preprocessedResources.forEach((segment, idx) => {
+      lines.push(`### Segment ${idx + 1}`);
+      lines.push("");
+      lines.push("#### Caption");
+      lines.push(segment.caption ?? "");
+      lines.push("");
+      lines.push("#### Text");
+      lines.push(segment.text ?? "");
+      lines.push("");
+    });
+    return lines.join("\n");
+  }
+
+  private async _persist_preprocessed_data(params: {
+    localPath: string;
+    sourceUrl: string;
+    modality: string;
+    preprocessedResources: Array<Record<string, string | null>>;
+    user: Record<string, unknown>;
+  }): Promise<string> {
+    const scopeFragment = this._scope_path_fragment(params.user);
+    const dir = path.join(this.blob_config.preprocessed_dir, scopeFragment);
+    await fs.mkdir(dir, { recursive: true });
+    const dst = path.join(dir, this._preprocessed_filename(params.localPath));
+    const markdown = this._to_preprocessed_markdown(params);
+    await fs.writeFile(dst, markdown, "utf-8");
+    return dst;
   }
 
   private _resolve_memory_types(): MemoryType[] {

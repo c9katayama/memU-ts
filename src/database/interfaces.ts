@@ -9,6 +9,7 @@ export interface ResourceRepo {
     url: string;
     modality: string;
     local_path: string;
+    preprocessed_path?: string | null;
     caption?: string | null;
     embedding?: number[] | null;
     user_data?: Record<string, unknown>;
@@ -18,6 +19,7 @@ export interface ResourceRepo {
     url?: string;
     modality?: string;
     local_path?: string;
+    preprocessed_path?: string | null;
     caption?: string | null;
     embedding?: number[] | null;
   }): Resource | Promise<Resource>;

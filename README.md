@@ -467,6 +467,19 @@ new MemoryService({
 }
 ```
 
+### Blob（取り込みファイル/前処理データ）保持設定
+
+```typescript
+{
+  blob_config: {
+    resources_dir: "./data/resources",
+    preprocessed_dir: "./data/resources/preprocessed",
+    keep_imported_resource_after_memorize: true,   // false なら memorize 後に取り込みファイルを削除
+    keep_preprocessed_data_after_memorize: false   // true なら前処理データ(Markdown)を保存
+  }
+}
+```
+
 | プロバイダ | データ保存先 | 永続化 | ベクトル検索 |
 |---|---|---|---|
 | `inmemory` | プロセスメモリ | なし（プロセス終了で消失） | bruteforce (cosine) |

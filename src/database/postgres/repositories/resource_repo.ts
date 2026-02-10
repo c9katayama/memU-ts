@@ -12,6 +12,7 @@ interface ResourceRow {
   url: string;
   modality: string;
   local_path: string;
+  preprocessed_path: string | null;
   caption: string | null;
   embedding: unknown | null;
   [key: string]: unknown;
@@ -26,6 +27,7 @@ const rowToResource = (row: ResourceRow): Resource => {
     url: row.url,
     modality: row.modality,
     local_path: row.local_path,
+    preprocessed_path: row.preprocessed_path,
     caption: row.caption,
     embedding: normalizeEmbedding(embedding),
     created_at: new Date(created_at),
@@ -78,6 +80,7 @@ export class PostgresResourceRepository implements ResourceRepo {
     url: string;
     modality: string;
     local_path: string;
+    preprocessed_path?: string | null;
     caption?: string | null;
     embedding?: number[] | null;
     user_data?: Record<string, unknown>;
@@ -88,6 +91,7 @@ export class PostgresResourceRepository implements ResourceRepo {
       url: params.url,
       modality: params.modality,
       local_path: params.local_path,
+      preprocessed_path: params.preprocessed_path ?? null,
       caption: params.caption ?? null,
       embedding: params.embedding ?? null,
       ...(params.user_data ?? {})
@@ -100,6 +104,7 @@ export class PostgresResourceRepository implements ResourceRepo {
       "url",
       "modality",
       "local_path",
+      "preprocessed_path",
       "caption",
       "embedding",
       ...this.scopeFields
@@ -111,6 +116,7 @@ export class PostgresResourceRepository implements ResourceRepo {
       record.url,
       record.modality,
       record.local_path,
+      record.preprocessed_path ?? null,
       record.caption ?? null,
       prepareEmbedding(record.embedding),
       ...scopeValues
@@ -128,6 +134,7 @@ export class PostgresResourceRepository implements ResourceRepo {
     url?: string;
     modality?: string;
     local_path?: string;
+    preprocessed_path?: string | null;
     caption?: string | null;
     embedding?: number[] | null;
   }): Promise<Resource> {
@@ -140,17 +147,19 @@ export class PostgresResourceRepository implements ResourceRepo {
       url: params.url ?? existing.url,
       modality: params.modality ?? existing.modality,
       local_path: params.local_path ?? existing.local_path,
+      preprocessed_path: params.preprocessed_path ?? existing.preprocessed_path ?? null,
       caption: params.caption ?? existing.caption ?? null,
       embedding: params.embedding ?? existing.embedding ?? null,
       updated_at: new Date()
     };
     this.resources[params.resource_id] = updated;
     await this.pool.query(
-      `UPDATE resources SET url = $1, modality = $2, local_path = $3, caption = $4, embedding = $5::vector, updated_at = $6 WHERE id = $7`,
+      `UPDATE resources SET url = $1, modality = $2, local_path = $3, preprocessed_path = $4, caption = $5, embedding = $6::vector, updated_at = $7 WHERE id = $8`,
       [
         updated.url,
         updated.modality,
         updated.local_path,
+        updated.preprocessed_path ?? null,
         updated.caption ?? null,
         prepareEmbedding(updated.embedding),
         updated.updated_at.toISOString(),

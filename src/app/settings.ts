@@ -54,6 +54,9 @@ export interface LLMConfig {
 export interface BlobConfig {
   provider: string;
   resources_dir: string;
+  preprocessed_dir: string;
+  keep_imported_resource_after_memorize: boolean;
+  keep_preprocessed_data_after_memorize: boolean;
 }
 
 export interface RetrieveCategoryConfig {
@@ -237,10 +240,16 @@ export const normalizeLLMConfig = (input?: Partial<LLMConfig>): LLMConfig => {
   return cfg;
 };
 
-export const normalizeBlobConfig = (input?: Partial<BlobConfig>): BlobConfig => ({
-  provider: input?.provider ?? "local",
-  resources_dir: input?.resources_dir ?? "./data/resources"
-});
+export const normalizeBlobConfig = (input?: Partial<BlobConfig>): BlobConfig => {
+  const resourcesDir = input?.resources_dir ?? "./data/resources";
+  return {
+    provider: input?.provider ?? "local",
+    resources_dir: resourcesDir,
+    preprocessed_dir: input?.preprocessed_dir ?? `${resourcesDir}/preprocessed`,
+    keep_imported_resource_after_memorize: input?.keep_imported_resource_after_memorize ?? true,
+    keep_preprocessed_data_after_memorize: input?.keep_preprocessed_data_after_memorize ?? false
+  };
+};
 
 export const normalizeRetrieveConfig = (input?: Partial<RetrieveConfig>): RetrieveConfig => ({
   method: (input?.method ?? "rag") as "rag" | "llm",

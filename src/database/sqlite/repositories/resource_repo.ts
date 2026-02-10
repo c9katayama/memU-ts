@@ -12,6 +12,7 @@ interface ResourceRow {
   url: string;
   modality: string;
   local_path: string;
+  preprocessed_path: string | null;
   caption: string | null;
   embedding_json: string | null;
   [key: string]: unknown;
@@ -40,6 +41,7 @@ const rowToResource = (row: ResourceRow): Resource => {
     url: row.url,
     modality: row.modality,
     local_path: row.local_path,
+    preprocessed_path: row.preprocessed_path,
     caption: row.caption,
     embedding: parseEmbedding(embedding_json),
     created_at: new Date(created_at),
@@ -92,6 +94,7 @@ export class SQLiteResourceRepository implements ResourceRepo {
     url: string;
     modality: string;
     local_path: string;
+    preprocessed_path?: string | null;
     caption?: string | null;
     embedding?: number[] | null;
     user_data?: Record<string, unknown>;
@@ -102,6 +105,7 @@ export class SQLiteResourceRepository implements ResourceRepo {
       url: params.url,
       modality: params.modality,
       local_path: params.local_path,
+      preprocessed_path: params.preprocessed_path ?? null,
       caption: params.caption ?? null,
       embedding: params.embedding ?? null,
       ...(params.user_data ?? {})
@@ -114,6 +118,7 @@ export class SQLiteResourceRepository implements ResourceRepo {
       "url",
       "modality",
       "local_path",
+      "preprocessed_path",
       "caption",
       "embedding_json",
       ...this.scopeFields
@@ -125,6 +130,7 @@ export class SQLiteResourceRepository implements ResourceRepo {
       record.url,
       record.modality,
       record.local_path,
+      record.preprocessed_path ?? null,
       record.caption ?? null,
       serializeEmbedding(record.embedding),
       ...scopeValues
@@ -140,6 +146,7 @@ export class SQLiteResourceRepository implements ResourceRepo {
     url?: string;
     modality?: string;
     local_path?: string;
+    preprocessed_path?: string | null;
     caption?: string | null;
     embedding?: number[] | null;
   }): Resource {
@@ -152,6 +159,7 @@ export class SQLiteResourceRepository implements ResourceRepo {
       url: params.url ?? existing.url,
       modality: params.modality ?? existing.modality,
       local_path: params.local_path ?? existing.local_path,
+      preprocessed_path: params.preprocessed_path ?? existing.preprocessed_path ?? null,
       caption: params.caption ?? existing.caption ?? null,
       embedding: params.embedding ?? existing.embedding ?? null,
       updated_at: new Date()
@@ -159,12 +167,13 @@ export class SQLiteResourceRepository implements ResourceRepo {
     this.resources[params.resource_id] = updated;
     this.db
       .prepare(
-        `UPDATE resources SET url = ?, modality = ?, local_path = ?, caption = ?, embedding_json = ?, updated_at = ? WHERE id = ?`
+        `UPDATE resources SET url = ?, modality = ?, local_path = ?, preprocessed_path = ?, caption = ?, embedding_json = ?, updated_at = ? WHERE id = ?`
       )
       .run(
         updated.url,
         updated.modality,
         updated.local_path,
+        updated.preprocessed_path ?? null,
         updated.caption ?? null,
         serializeEmbedding(updated.embedding),
         updated.updated_at.toISOString(),

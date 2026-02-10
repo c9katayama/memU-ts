@@ -131,6 +131,17 @@
 - 既定で `./data/resources`（`blob_config.resources_dir` で変更可能）
 - テキスト/会話/ドキュメント/画像/音声/動画の入力元参照先として利用
 
+取り込み後の保持は `blob_config` で制御できます。
+
+- `keep_imported_resource_after_memorize`
+  - `true`: 取り込みリソースを残す（デフォルト）
+  - `false`: `memorize` 完了後に取り込みリソースを削除
+- `keep_preprocessed_data_after_memorize`
+  - `false`: 前処理データを保存しない（デフォルト）
+  - `true`: 前処理データを `preprocessed_dir` 配下にMarkdown保存
+- `preprocessed_dir`
+  - 前処理データ保存先（既定: `resources_dir/preprocessed`）
+
 ## 2.5 データモデル（データの持ち方・データ階層）
 
 `memU-ts` は、記憶を次の4エンティティで保持します。
