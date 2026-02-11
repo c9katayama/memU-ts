@@ -313,6 +313,34 @@ await service.close();
 - **スコープ設計**: アプリのテナント境界（workspace, agent, channel, user など）を `user_model.fields` に必ず反映
 - **終了処理**: プロセス終了時に `await service.close()`
 
+## 3.5 CLIで対話しながら試す
+
+`memu chat` で、入力したテキストをその場で記憶しつつ、記憶を参照した返答を確認できます。
+
+```bash
+npx memU-ts chat --workspace ws-demo --user user-001
+```
+
+起動前にLLM設定が必要です。OpenAIを使う場合は `OPENAI_API_KEY` を設定してください。
+
+```bash
+export OPENAI_API_KEY=sk-...
+```
+
+利用イメージ:
+
+1. ユーザー入力を `memorize`
+2. 同スコープで `retrieve`
+3. 取得した記憶をコンテキストに、LLMがフレンドリーに返答
+
+主なCLIコマンド:
+
+- `/help`
+- `/scope`
+- `/retrieve <query>`
+- `/debug`
+- `/exit`
+
 ---
 
 ## 4. 実装・運用上の注意点

@@ -75,6 +75,38 @@ console.log(result.items);
 await service.close();
 ```
 
+### CLIで簡単に試す（chat）
+
+`npm install` 後、以下で対話CLIを起動できます。
+
+```bash
+npx memU-ts chat --workspace ws-demo --user user-001
+```
+
+事前にLLM接続情報を設定してください（OpenAI例）:
+
+```bash
+export OPENAI_API_KEY=sk-...
+```
+
+Bedrockで試す場合:
+
+```bash
+export MEMU_LLM_PROVIDER=bedrock
+export AWS_REGION=ap-northeast-1
+```
+
+主なコマンド:
+
+- `/help` ヘルプ表示
+- `/scope` 現在のスコープ表示
+- `/retrieve <query>` 記憶検索のみ実行
+- `/debug` 参照した記憶の表示切り替え
+- `/exit` 終了
+
+入力したテキストは `memorize` され、同じスコープの記憶を `retrieve` した上で、
+LLMがフレンドリーな短い返答を生成します（Function calling は使いません）。
+
 ### 対応モダリティ
 
 | モダリティ | 説明 | 入力例 |
