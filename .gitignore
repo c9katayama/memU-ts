@@ -1,7 +1,5 @@
 node_modules/
 dist/
 .env.local
-*.tsbuildinfo
-
-# Runtime turn files (chat CLI etc.)
+*.tsbuildinfo# Runtime turn files (chat CLI etc.)
 data/resources/turn-*.txt

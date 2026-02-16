@@ -10,6 +10,9 @@ import {
 } from "../prompts/retrieve/index.js";
 import { WorkflowStep, type WorkflowState } from "../workflow/step.js";
 import type { Context } from "./memorize.js";
+import type { LexicalBackendScopeConfig } from "../lexical/types.js";
+import { HttpLexicalClient } from "../lexical/http_client.js";
+import type { ILexicalClient } from "../lexical/types.js";
 
 /* ------------------------------------------------------------------ */
 /*  retrieveMulti types                                                */
@@ -18,10 +21,15 @@ import type { Context } from "./memorize.js";
 export interface RetrieveMultiScope {
   /** Optional label for this scope (used as key in by_scope). Defaults to "scope_<index>". */
   label?: string;
-  /** Where filter for this scope */
+  /** Where filter for this scope (ignored when lexical_backend is set). */
   where: Record<string, unknown>;
   /** Score weight multiplier applied to all hits from this scope (default: 1.0) */
   weight?: number;
+  /**
+   * When set, this scope uses an external lexical (soft pattern) search service
+   * instead of the normal memU-ts retrieve. Results are merged with other scopes.
+   */
+  lexical_backend?: LexicalBackendScopeConfig;
 }
 
 export interface RetrieveMultiResult {
@@ -51,6 +59,8 @@ export class RetrieveMixin {
   declare _extract_json_blob: (raw: string) => string;
   declare _escape_prompt_value: (value: string) => string;
   declare user_model: { fields: string[] };
+  /** Optional lexical client (e.g. MockLexicalClient in tests). If unset, HttpLexicalClient is used per scope. */
+  declare lexical_client?: ILexicalClient | null;
 
   async retrieve(params: { queries: Array<Record<string, unknown>>; where?: Record<string, unknown> | null }): Promise<Record<string, unknown>> {
     if (!params.queries.length) {
@@ -98,10 +108,29 @@ export class RetrieveMixin {
       throw new Error("empty_scopes");
     }
 
+    const lastQuery = params.queries[params.queries.length - 1];
+    const originalQueryText = this._extract_query_text(lastQuery);
+
     const scopeResults = await Promise.all(
       params.scopes.map(async (scope, idx) => {
         const label = scope.label ?? `scope_${idx}`;
         const weight = scope.weight ?? 1.0;
+        if (scope.lexical_backend) {
+          const client: ILexicalClient =
+            this.lexical_client ?? new HttpLexicalClient(scope.lexical_backend.base_url);
+          const hits = await client.search(originalQueryText, {
+            top_k: scope.lexical_backend.top_k,
+            index_id: scope.lexical_backend.index_id,
+            min_similarity: scope.lexical_backend.min_similarity,
+            max_runtime_sec: scope.lexical_backend.max_runtime_sec
+          });
+          const result: Record<string, unknown> = {
+            categories: [],
+            items: hits.map((h) => ({ id: h.id, summary: h.summary, score: h.score, match_count: h.match_count })),
+            resources: []
+          };
+          return { label, weight, result };
+        }
         const result = await this.retrieve({
           queries: params.queries,
           where: scope.where
@@ -118,11 +147,8 @@ export class RetrieveMixin {
       byScope[label] = result;
     }
 
-    const lastQuery = params.queries[params.queries.length - 1];
-    const originalQuery = this._extract_query_text(lastQuery);
-
     return {
-      original_query: originalQuery,
+      original_query: originalQueryText,
       scopes_executed: scopeResults.length,
       ...merged,
       by_scope: byScope

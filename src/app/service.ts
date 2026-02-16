@@ -27,6 +27,7 @@ import { resolveWorkflowRunner, type WorkflowRunner, type WorkflowRunnerSpec } f
 import { MemorizeMixin, type Context } from "./memorize.js";
 import { RetrieveMixin } from "./retrieve.js";
 import { CRUDMixin } from "./crud.js";
+import type { ILexicalClient } from "../lexical/types.js";
 
 export class MemoryService {
   llm_profiles: LLMProfilesConfig;
@@ -49,6 +50,8 @@ export class MemoryService {
   _workflow_interceptors = new WorkflowInterceptorRegistry();
   _workflow_runner: WorkflowRunner;
   _pipelines: PipelineManager;
+  /** Optional lexical (soft pattern) search client for retrieveMulti lexical_backend scopes. */
+  lexical_client?: ILexicalClient | null;
 
   constructor(params: {
     llm_profiles?: LLMProfilesConfig | Record<string, Partial<LLMConfig>> | null;
@@ -58,6 +61,8 @@ export class MemoryService {
     retrieve_config?: RetrieveConfig | Partial<RetrieveConfig> | null;
     workflow_runner?: WorkflowRunnerSpec;
     user_config?: UserConfig | Partial<UserConfig> | null;
+    /** Optional lexical client (e.g. MockLexicalClient in tests). Used when a scope has lexical_backend. */
+    lexical_client?: ILexicalClient | null;
   }) {
     this.llm_profiles = params.llm_profiles instanceof LLMProfilesConfig ? params.llm_profiles : new LLMProfilesConfig(params.llm_profiles ?? undefined);
     this.user_config = normalizeUserConfig(params.user_config ?? undefined);
@@ -89,6 +94,7 @@ export class MemoryService {
 
     this._workflow_runner = resolveWorkflowRunner(params.workflow_runner);
     this._pipelines = new PipelineManager(new Set(["llm", "vector", "db", "io", "vision"]), new Set(Object.keys(this.llm_profiles.profiles)));
+    this.lexical_client = params.lexical_client ?? null;
     this._register_pipelines();
   }
 
