@@ -21,6 +21,9 @@
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.985.0",
+    "@aws-sdk/client-dynamodb": "^3.992.0",
+    "@aws-sdk/client-s3vectors": "^3.992.0",
+    "@aws-sdk/lib-dynamodb": "^3.992.0",
     "better-sqlite3": "^9.4.3",
     "pg": "^8.11.5"
   },

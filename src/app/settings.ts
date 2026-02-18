@@ -157,14 +157,21 @@ export interface UserConfig {
 }
 
 export interface MetadataStoreConfig {
-  provider: "inmemory" | "postgres" | "sqlite";
+  provider: "inmemory" | "postgres" | "sqlite" | "dynamodb";
   ddl_mode: "create" | "validate";
   dsn?: string | null;
+  region?: string | null;
+  table_prefix?: string | null;
+  endpoint?: string | null;
 }
 
 export interface VectorIndexConfig {
-  provider: "bruteforce" | "pgvector" | "none";
+  provider: "bruteforce" | "pgvector" | "s3vectors" | "none";
   dsn?: string | null;
+  vector_bucket_name?: string | null;
+  index_prefix?: string | null;
+  region?: string | null;
+  dimension?: number | null;
 }
 
 export interface DatabaseConfig {
@@ -322,14 +329,19 @@ export const normalizeUserConfig = (input?: Partial<UserConfig>): UserConfig => 
 
 export const normalizeDatabaseConfig = (input?: Partial<DatabaseConfig>): DatabaseConfig => {
   const metadata_store: MetadataStoreConfig = {
-    provider: (input?.metadata_store?.provider ?? "inmemory") as "inmemory" | "postgres" | "sqlite",
+    provider: (input?.metadata_store?.provider ?? "inmemory") as MetadataStoreConfig["provider"],
     ddl_mode: (input?.metadata_store?.ddl_mode ?? "create") as "create" | "validate",
-    dsn: input?.metadata_store?.dsn ?? null
+    dsn: input?.metadata_store?.dsn ?? null,
+    region: input?.metadata_store?.region ?? null,
+    table_prefix: input?.metadata_store?.table_prefix ?? null,
+    endpoint: input?.metadata_store?.endpoint ?? null
   };
   let vector_index: VectorIndexConfig | null | undefined = input?.vector_index;
   if (!vector_index) {
     if (metadata_store.provider === "postgres") {
       vector_index = { provider: "pgvector", dsn: metadata_store.dsn ?? null };
+    } else if (metadata_store.provider === "dynamodb") {
+      vector_index = { provider: "s3vectors", dsn: null };
     } else {
       vector_index = { provider: "bruteforce", dsn: null };
     }
