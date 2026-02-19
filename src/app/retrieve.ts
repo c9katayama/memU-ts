@@ -283,16 +283,17 @@ export class RetrieveMixin {
     const embedClient = this._get_step_embedding_client(stepContext);
     const store = state.store as Database;
     const whereFilters = (state.where as Record<string, unknown>) ?? {};
-    const categoryPool = await store.memory_category_repo.listCategories(whereFilters);
     const qvec = (await embedClient.embed([state.active_query as string]))[0];
     const [hits, summaryLookup] = await this._rank_categories_by_summary(
       qvec,
       this.retrieve_config.category.top_k,
       state.ctx as Context,
       store,
-      embedClient,
-      categoryPool
+      embedClient
     );
+    // Fetch only hit categories by id, not the entire scope
+    const categoryPool = await this._fetchCategoriesByHits(store, hits);
+    // Merge summary lookup into pool for sufficiency check
     return { ...state, query_vector: qvec, category_hits: hits, category_summary_lookup: summaryLookup, category_pool: categoryPool };
   }
 
@@ -307,8 +308,8 @@ export class RetrieveMixin {
     let retrievedContent = "";
     const store = state.store as Database;
     const whereFilters = (state.where as Record<string, unknown>) ?? {};
-    const categoryPool = (state.category_pool as Record<string, any>) ?? (await store.memory_category_repo.listCategories(whereFilters));
     const hits = (state.category_hits as Array<[string, number]>) ?? [];
+    const categoryPool = (state.category_pool as Record<string, any>) ?? (hits.length ? await this._fetchCategoriesByHits(store, hits) : {});
     if (hits.length) {
       retrievedContent = this._format_category_content(hits, state.category_summary_lookup as Record<string, string>, store, categoryPool);
     }
@@ -340,17 +341,18 @@ export class RetrieveMixin {
     }
     const store = state.store as Database;
     const whereFilters = (state.where as Record<string, unknown>) ?? {};
-    const itemsPool = await store.memory_item_repo.listItems(whereFilters);
     let qvec = state.query_vector as number[] | null;
     if (!qvec) {
       const embedClient = this._get_step_embedding_client(stepContext);
       const embedded = (await embedClient.embed([state.active_query as string]))[0] as number[] | null | undefined;
       if (!embedded) {
-        return { ...state, item_hits: [], item_pool: itemsPool, query_vector: null };
+        return { ...state, item_hits: [], item_pool: {}, query_vector: null };
       }
       qvec = embedded;
     }
     const hits = await store.memory_item_repo.vectorSearchItems(qvec, this.retrieve_config.item.top_k, whereFilters);
+    // Fetch only the hit items by id, not the entire scope
+    const itemsPool = await this._fetchItemsByHits(store, hits);
     return { ...state, item_hits: hits, item_pool: itemsPool, query_vector: qvec };
   }
 
@@ -363,9 +365,9 @@ export class RetrieveMixin {
     }
     const store = state.store as Database;
     const whereFilters = (state.where as Record<string, unknown>) ?? {};
-    const itemsPool = (state.item_pool as Record<string, any>) ?? (await store.memory_item_repo.listItems(whereFilters));
-    let retrievedContent = "";
     const hits = (state.item_hits as Array<[string, number]>) ?? [];
+    const itemsPool = (state.item_pool as Record<string, any>) ?? (hits.length ? await this._fetchItemsByHits(state.store as Database, hits) : {});
+    let retrievedContent = "";
     if (hits.length) {
       retrievedContent = this._format_item_content(hits, store, itemsPool);
     }
@@ -427,9 +429,9 @@ export class RetrieveMixin {
     if (state.needs_retrieval) {
       const store = state.store as Database;
       const whereFilters = (state.where as Record<string, unknown>) ?? {};
-      const categoriesPool = (state.category_pool as Record<string, any>) ?? (store.memory_category_repo as any).categories;
-      const itemsPool = (state.item_pool as Record<string, any>) ?? (store.memory_item_repo as any).items;
-      const resourcesPool = (state.resource_pool as Record<string, any>) ?? (store.resource_repo as any).resources;
+      const categoriesPool = (state.category_pool as Record<string, any>) ?? {};
+      const itemsPool = (state.item_pool as Record<string, any>) ?? {};
+      const resourcesPool = (state.resource_pool as Record<string, any>) ?? {};
       response.categories = this._materialize_hits(state.category_hits as Array<[string, number]>, categoriesPool);
       response.items = this._materialize_hits(state.item_hits as Array<[string, number]>, itemsPool);
       response.resources = this._materialize_hits(state.resource_hits as Array<[string, number]>, resourcesPool);
@@ -810,6 +812,37 @@ export class RetrieveMixin {
       lines.push(`Resource: ${caption}\nScore: ${score.toFixed(3)}`);
     }
     return lines.join("\n\n").trim();
+  }
+
+  /**
+   * Fetch only the items referenced by vector search hits.
+   * Avoids loading all items in the scope — only topK items are fetched by id.
+   */
+  private async _fetchItemsByHits(
+    store: Database,
+    hits: Array<[string, number]>
+  ): Promise<Record<string, any>> {
+    const pool: Record<string, any> = {};
+    for (const [id] of hits) {
+      const item = await store.memory_item_repo.getItem(id);
+      if (item) pool[id] = item;
+    }
+    return pool;
+  }
+
+  /**
+   * Fetch only the categories referenced by vector search / ranking hits.
+   */
+  private async _fetchCategoriesByHits(
+    store: Database,
+    hits: Array<[string, number]>
+  ): Promise<Record<string, any>> {
+    const pool: Record<string, any> = {};
+    for (const [id] of hits) {
+      const cat = await store.memory_category_repo.getCategory(id);
+      if (cat) pool[id] = cat;
+    }
+    return pool;
   }
 
   private _resource_caption_corpus(store: Database, resources?: Record<string, any>): Array<[string, number[]]> {

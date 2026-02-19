@@ -699,6 +699,91 @@ describe("Workspace-partitioned S3 Vectors indexes", () => {
   });
 });
 
+describe("vectorSearch → getItem pattern (no listItems needed)", () => {
+  let docClient: DynamoDBDocumentClient;
+  let vectorsMock: ReturnType<typeof createMockVectorsConfig>;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    const mock = createMockDocClient();
+    docClient = mock.client;
+    vectorsMock = createMockVectorsConfig();
+  });
+
+  it("vectorSearch returns ids, then getItem fetches individual records", async () => {
+    const repo = new DynamoDBMemoryItemRepository(
+      docClient, "test_memory_items", ["workspace_id"], vectorsMock.config
+    );
+
+    // Create multiple items
+    const item1 = await repo.createItem({
+      memory_type: "knowledge", summary: "item-A",
+      embedding: [1, 0, 0],
+      user_data: { workspace_id: "ws-1" }
+    });
+    const item2 = await repo.createItem({
+      memory_type: "knowledge", summary: "item-B",
+      embedding: [0, 1, 0],
+      user_data: { workspace_id: "ws-1" }
+    });
+    await repo.createItem({
+      memory_type: "knowledge", summary: "item-C",
+      embedding: [0, 0, 1],
+      user_data: { workspace_id: "ws-1" }
+    });
+
+    // vectorSearch returns topK=2 hits
+    const hits = await repo.vectorSearchItems([1, 0, 0], 2, { workspace_id: "ws-1" });
+    expect(hits).toHaveLength(2);
+
+    // Fetch only the hit items by id (simulating _fetchItemsByHits)
+    const pool: Record<string, any> = {};
+    for (const [id] of hits) {
+      const item = await repo.getItem(id);
+      if (item) pool[id] = item;
+    }
+
+    // Pool contains exactly 2 items, not all 3
+    expect(Object.keys(pool)).toHaveLength(2);
+    // The closest match should be item1 (embedding [1,0,0])
+    expect(pool[item1.id]?.summary).toBe("item-A");
+  });
+
+  it("getItem returns null for non-existent id", async () => {
+    const repo = new DynamoDBMemoryItemRepository(
+      docClient, "test_memory_items", ["workspace_id"], null
+    );
+    const result = await repo.getItem("nonexistent-id");
+    expect(result).toBeNull();
+  });
+
+  it("category getCategory fetches individual records after search", async () => {
+    const catRepo = new DynamoDBMemoryCategoryRepository(
+      docClient, "test_categories", ["workspace_id"], vectorsMock.config
+    );
+
+    const cat1 = await catRepo.getOrCreateCategory({
+      name: "prefs", description: "User preferences",
+      embedding: [1, 0, 0],
+      user_data: { workspace_id: "ws-1" }
+    });
+    await catRepo.getOrCreateCategory({
+      name: "work", description: "Work info",
+      embedding: [0, 1, 0],
+      user_data: { workspace_id: "ws-1" }
+    });
+
+    // Search returns top 1
+    const hits = await catRepo.vectorSearchCategories([1, 0, 0], 1, { workspace_id: "ws-1" });
+    expect(hits).toHaveLength(1);
+
+    // Fetch only the hit category
+    const cat = await catRepo.getCategory(hits[0][0]);
+    expect(cat).not.toBeNull();
+    expect(cat!.name).toBe("prefs");
+  });
+});
+
 describe("S3 Vectors helpers", () => {
   it("buildFilter converts where to S3 Vectors filter format", () => {
     const { buildFilter } = s3vectors;
