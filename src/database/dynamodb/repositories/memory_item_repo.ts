@@ -1,11 +1,11 @@
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { createBaseRecord, type MemoryItem } from "../../models.js";
 import { matchesWhereCached, parseExtra, putItem, deleteItemById, deleteWhere, scanAll, buildDynamoItem } from "../base.js";
-import { putVector, deleteVectors, queryVectors, buildWorkspaceIndexSuffix, buildVectorMetadata, buildVectorWhere, extractWorkspaceId, type S3VectorsConfig } from "../s3vectors.js";
+import { putVector, deleteVectors, queryVectors, buildWorkspaceIndexName, buildVectorMetadata, buildVectorWhere, extractWorkspaceId, type S3VectorsConfig } from "../s3vectors.js";
 import type { MemoryItemRepo } from "../../interfaces.js";
 import type { DatabaseState } from "../../state.js";
 
-const BASE_SUFFIX = "memory_items";
+const ENTITY_TYPE = "memory_items";
 
 const KNOWN_FIELDS = new Set([
   "id", "resource_id", "memory_type", "summary", "created_at", "updated_at",
@@ -69,8 +69,8 @@ export class DynamoDBMemoryItemRepository implements MemoryItemRepo {
     const deletedIds = await deleteWhere(this.client, this.tableName, where);
     if (this.vectorsConfig && deletedIds.length) {
       const wsId = extractWorkspaceId(where);
-      const indexSuffix = buildWorkspaceIndexSuffix(BASE_SUFFIX, wsId);
-      await deleteVectors(this.vectorsConfig, indexSuffix, deletedIds);
+      const indexName = buildWorkspaceIndexName(ENTITY_TYPE, wsId);
+      await deleteVectors(this.vectorsConfig, indexName, deletedIds);
     }
     return deleted;
   }
@@ -112,9 +112,9 @@ export class DynamoDBMemoryItemRepository implements MemoryItemRepo {
 
     if (this.vectorsConfig && record.embedding) {
       const wsId = extractWorkspaceId(record as Record<string, unknown>);
-      const indexSuffix = buildWorkspaceIndexSuffix(BASE_SUFFIX, wsId);
+      const indexName = buildWorkspaceIndexName(ENTITY_TYPE, wsId);
       const meta = buildVectorMetadata(this.scopeFields, record as Record<string, unknown>);
-      await putVector(this.vectorsConfig, indexSuffix, record.id, record.embedding, meta);
+      await putVector(this.vectorsConfig, indexName, record.id, record.embedding, meta);
     }
 
     this.items[record.id] = record;
@@ -158,9 +158,9 @@ export class DynamoDBMemoryItemRepository implements MemoryItemRepo {
 
     if (this.vectorsConfig && updated.embedding) {
       const wsId = extractWorkspaceId(updated as Record<string, unknown>);
-      const indexSuffix = buildWorkspaceIndexSuffix(BASE_SUFFIX, wsId);
+      const indexName = buildWorkspaceIndexName(ENTITY_TYPE, wsId);
       const meta = buildVectorMetadata(this.scopeFields, updated as Record<string, unknown>);
-      await putVector(this.vectorsConfig, indexSuffix, updated.id, updated.embedding, meta);
+      await putVector(this.vectorsConfig, indexName, updated.id, updated.embedding, meta);
     }
     return updated;
   }
@@ -171,8 +171,8 @@ export class DynamoDBMemoryItemRepository implements MemoryItemRepo {
     await deleteItemById(this.client, this.tableName, item_id);
     if (this.vectorsConfig) {
       const wsId = extractWorkspaceId(existing as Record<string, unknown> | undefined);
-      const indexSuffix = buildWorkspaceIndexSuffix(BASE_SUFFIX, wsId);
-      await deleteVectors(this.vectorsConfig, indexSuffix, [item_id]);
+      const indexName = buildWorkspaceIndexName(ENTITY_TYPE, wsId);
+      await deleteVectors(this.vectorsConfig, indexName, [item_id]);
     }
   }
 
@@ -183,9 +183,9 @@ export class DynamoDBMemoryItemRepository implements MemoryItemRepo {
   ): Promise<Array<[string, number]>> {
     if (!this.vectorsConfig) return [];
     const wsId = extractWorkspaceId(where);
-    const indexSuffix = buildWorkspaceIndexSuffix(BASE_SUFFIX, wsId);
+    const indexName = buildWorkspaceIndexName(ENTITY_TYPE, wsId);
     const vectorWhere = buildVectorWhere(where);
-    return queryVectors(this.vectorsConfig, indexSuffix, query_vec, top_k, vectorWhere);
+    return queryVectors(this.vectorsConfig, indexName, query_vec, top_k, vectorWhere);
   }
 
   async loadExisting(): Promise<void> {

@@ -169,7 +169,7 @@ export interface VectorIndexConfig {
   provider: "bruteforce" | "pgvector" | "s3vectors" | "none";
   dsn?: string | null;
   vector_bucket_name?: string | null;
-  index_prefix?: string | null;
+
   region?: string | null;
   dimension?: number | null;
 }

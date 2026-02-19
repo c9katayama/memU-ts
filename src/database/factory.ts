@@ -52,7 +52,7 @@ export const buildDatabase = async (config: DatabaseConfig, userModel: UserModel
       ddl_mode: config.metadata_store.ddl_mode,
       scopeFields,
       vectorBucketName: vectorIndex?.vector_bucket_name ?? null,
-      vectorIndexPrefix: vectorIndex?.index_prefix ?? null,
+
       vectorDimension: vectorIndex?.dimension ?? undefined,
       vectorRegion: vectorIndex?.region ?? undefined
     });

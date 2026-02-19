@@ -26,10 +26,10 @@
 │  S3 Vectors (vector search)                      │
 │    Vector Bucket: {vector_bucket_name}            │
 │    Indexes partitioned by workspace_id:           │
-│    ├── {prefix}_{ws-001}_resources       (index) │
-│    ├── {prefix}_{ws-001}_memory_items    (index) │
-│    ├── {prefix}_{ws-001}_memory_categories(index)│
-│    ├── {prefix}_{ws-002}_resources       (index) │
+│    ├── {ws-001}_resources              (index)   │
+│    ├── {ws-001}_memory_items           (index)   │
+│    ├── {ws-001}_memory_categories      (index)   │
+│    ├── {ws-002}_resources              (index)   │
 │    └── ...                                       │
 └──────────────────────────────────────────────────┘
 ```
@@ -94,17 +94,20 @@ DynamoDB は schemaless なので、scope フィールド（workspace_id, agent_
 これにより、S3 Vectors のインデックスあたりベクトル数上限を workspace 単位で分散し、
 ワークスペース削除時のクリーンアップも容易になる。
 
-インデックス命名規則: `{prefix}_{workspace_id}_{entity_type}`
+インデックス命名規則: `{workspace_id}_{entity_type}`
 
-例（prefix = `memu`）:
-- `memu_ws-001_resources`
-- `memu_ws-001_memory_items`
-- `memu_ws-001_memory_categories`
-- `memu_ws-002_resources`
-- `memu_ws-002_memory_items`
-- `memu_ws-002_memory_categories`
+バケット自体が環境（dev/staging/prod）の分離単位となるため、
+インデックス名に環境プレフィックスは含めない。
 
-workspace_id が未指定の場合は `{prefix}__default_{entity_type}` にフォールバックする。
+例:
+- `ws-001_resources`
+- `ws-001_memory_items`
+- `ws-001_memory_categories`
+- `ws-002_resources`
+- `ws-002_memory_items`
+- `ws-002_memory_categories`
+
+workspace_id が未指定の場合は `_default_{entity_type}` にフォールバックする。
 
 各 index の設定:
 - **dataType**: `float32`
@@ -140,7 +143,7 @@ vectorSearchItems(query_vec, top_k, where: { workspace_id, agent_id, ... })
 2. workspace_id を where から除外 → 残りのフィールドで filter を構築
   ↓
 QueryVectors(
-  indexName: "{prefix}_{workspace_id}_memory_items",
+  indexName: "{workspace_id}_memory_items",
   topK: top_k,
   queryVector: { float32: query_vec },
   filter: { agent_id: { $eq: "agent-ux" } },  // workspace_id は含まない
@@ -183,7 +186,7 @@ interface VectorIndexConfig {
   provider: "bruteforce" | "pgvector" | "s3vectors" | "none";
   dsn?: string | null;
   vector_bucket_name?: string | null; // S3 Vectors bucket 名
-  index_prefix?: string | null;       // S3 Vectors index 名プレフィックス
+
   region?: string | null;             // AWS リージョン
   dimension?: number | null;          // embedding 次元数
 }
@@ -204,7 +207,7 @@ const service = new MemoryService({
     vector_index: {
       provider: "s3vectors",
       vector_bucket_name: "my-memu-vectors",
-      index_prefix: "memu",
+
       region: "us-east-1",
       dimension: 1536
     }

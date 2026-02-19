@@ -11,17 +11,19 @@ import type { DocumentType } from "@smithy/types";
 export interface S3VectorsConfig {
   client: S3VectorsClient;
   vectorBucketName: string;
-  indexPrefix: string;
   dimension: number;
 }
 
 /**
- * Build a workspace-partitioned index suffix.
- * When workspaceId is provided: "{workspaceId}_{baseSuffix}"
- * When absent: "_default_{baseSuffix}"
+ * Build a workspace-partitioned index name.
+ * When workspaceId is provided: "{workspaceId}_{entityType}"
+ * When absent: "_default_{entityType}"
+ *
+ * The vector bucket itself provides environment isolation (dev/staging/prod),
+ * so no environment prefix is needed in the index name.
  */
-export const buildWorkspaceIndexSuffix = (baseSuffix: string, workspaceId?: string): string => {
-  return workspaceId ? `${workspaceId}_${baseSuffix}` : `_default_${baseSuffix}`;
+export const buildWorkspaceIndexName = (entityType: string, workspaceId?: string): string => {
+  return workspaceId ? `${workspaceId}_${entityType}` : `_default_${entityType}`;
 };
 
 /**
@@ -42,7 +44,7 @@ export const buildVectorMetadata = (
 };
 
 /**
- * Strip workspace_id from a where clause and build an S3 Vectors filter.
+ * Strip workspace_id from a where clause for S3 Vectors filtering.
  * workspace_id is handled via index partitioning, not metadata filtering.
  */
 export const buildVectorWhere = (where?: Record<string, unknown>): Record<string, unknown> | undefined => {
@@ -72,9 +74,8 @@ const createdIndexes = new Set<string>();
  */
 export const ensureIndex = async (
   config: S3VectorsConfig,
-  indexSuffix: string
+  indexName: string
 ): Promise<string> => {
-  const indexName = `${config.indexPrefix}_${indexSuffix}`;
   if (createdIndexes.has(indexName)) return indexName;
 
   try {
@@ -109,12 +110,12 @@ export const ensureIndex = async (
  */
 export const putVector = async (
   config: S3VectorsConfig,
-  indexSuffix: string,
+  indexName: string,
   key: string,
   embedding: number[],
   metadata?: Record<string, unknown>
 ): Promise<void> => {
-  const indexName = await ensureIndex(config, indexSuffix);
+  await ensureIndex(config, indexName);
   await config.client.send(
     new PutVectorsCommand({
       vectorBucketName: config.vectorBucketName,
@@ -135,11 +136,10 @@ export const putVector = async (
  */
 export const deleteVectors = async (
   config: S3VectorsConfig,
-  indexSuffix: string,
+  indexName: string,
   keys: string[]
 ): Promise<void> => {
   if (!keys.length) return;
-  const indexName = `${config.indexPrefix}_${indexSuffix}`;
   if (!createdIndexes.has(indexName)) {
     // Index may not exist yet; skip deletion
     try {
@@ -165,8 +165,8 @@ export const deleteVectors = async (
 
 /**
  * Build an S3 Vectors filter from a where clause.
- * Converts { workspace_id: "ws-1", user_id: "u-1" } to:
- * { "$and": [{ "workspace_id": { "$eq": "ws-1" } }, { "user_id": { "$eq": "u-1" } }] }
+ * Converts { agent_id: "a-1", user_id: "u-1" } to:
+ * { "$and": [{ "agent_id": { "$eq": "a-1" } }, { "user_id": { "$eq": "u-1" } }] }
  */
 export const buildFilter = (where?: Record<string, unknown>): Record<string, unknown> | undefined => {
   if (!where || Object.keys(where).length === 0) return undefined;
@@ -195,12 +195,11 @@ export const buildFilter = (where?: Record<string, unknown>): Record<string, unk
  */
 export const queryVectors = async (
   config: S3VectorsConfig,
-  indexSuffix: string,
+  indexName: string,
   queryVec: number[],
   topK: number,
   where?: Record<string, unknown>
 ): Promise<Array<[string, number]>> => {
-  const indexName = `${config.indexPrefix}_${indexSuffix}`;
   // If index doesn't exist, return empty
   if (!createdIndexes.has(indexName)) {
     try {

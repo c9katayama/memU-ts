@@ -23,7 +23,7 @@ export interface DynamoDBStoreConfig {
   scopeFields: string[];
   // S3 Vectors config
   vectorBucketName?: string | null;
-  vectorIndexPrefix?: string | null;
+
   vectorDimension?: number;
   vectorRegion?: string;
 }
@@ -68,7 +68,6 @@ export class DynamoDBStore implements DatabaseInterface {
       vectorsConfig = {
         client: this.s3vClient,
         vectorBucketName: config.vectorBucketName,
-        indexPrefix: config.vectorIndexPrefix ?? prefix,
         dimension: config.vectorDimension ?? 1536
       };
     } else {

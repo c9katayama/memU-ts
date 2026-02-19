@@ -76,16 +76,15 @@ const createMockVectorsConfig = (): {
 } => {
   const vectors: Record<string, MockVector[]> = {};
 
-  const getIndex = (suffix: string): MockVector[] => {
-    const name = `test_${suffix}`;
-    if (!vectors[name]) vectors[name] = [];
-    return vectors[name];
+  const getIndex = (indexName: string): MockVector[] => {
+    if (!vectors[indexName]) vectors[indexName] = [];
+    return vectors[indexName];
   };
 
   // Mock the s3vectors module functions
   vi.spyOn(s3vectors, "putVector").mockImplementation(
-    async (_config, indexSuffix, key, embedding, metadata) => {
-      const index = getIndex(indexSuffix);
+    async (_config, indexName, key, embedding, metadata) => {
+      const index = getIndex(indexName);
       const existing = index.findIndex((v) => v.key === key);
       const entry: MockVector = { key, embedding, metadata };
       if (existing >= 0) index[existing] = entry;
@@ -94,8 +93,8 @@ const createMockVectorsConfig = (): {
   );
 
   vi.spyOn(s3vectors, "deleteVectors").mockImplementation(
-    async (_config, indexSuffix, keys) => {
-      const index = getIndex(indexSuffix);
+    async (_config, indexName, keys) => {
+      const index = getIndex(indexName);
       for (const key of keys) {
         const idx = index.findIndex((v) => v.key === key);
         if (idx >= 0) index.splice(idx, 1);
@@ -104,8 +103,8 @@ const createMockVectorsConfig = (): {
   );
 
   vi.spyOn(s3vectors, "queryVectors").mockImplementation(
-    async (_config, indexSuffix, queryVec, topK, where) => {
-      const index = getIndex(indexSuffix);
+    async (_config, indexName, queryVec, topK, where) => {
+      const index = getIndex(indexName);
       // Brute-force cosine for mock
       const cosine = (a: number[], b: number[]): number => {
         let dot = 0, normA = 0, normB = 0;
@@ -141,7 +140,6 @@ const createMockVectorsConfig = (): {
   const config: S3VectorsConfig = {
     client: {} as any,
     vectorBucketName: "test-bucket",
-    indexPrefix: "test",
     dimension: 3
   };
 
@@ -700,12 +698,12 @@ describe("S3 Vectors helpers", () => {
     });
   });
 
-  it("buildWorkspaceIndexSuffix creates workspace-partitioned names", () => {
-    const { buildWorkspaceIndexSuffix } = s3vectors;
-    expect(buildWorkspaceIndexSuffix("memory_items", "ws-1")).toBe("ws-1_memory_items");
-    expect(buildWorkspaceIndexSuffix("resources", "ws-prod")).toBe("ws-prod_resources");
-    expect(buildWorkspaceIndexSuffix("memory_items", undefined)).toBe("_default_memory_items");
-    expect(buildWorkspaceIndexSuffix("memory_items")).toBe("_default_memory_items");
+  it("buildWorkspaceIndexName creates workspace-partitioned names", () => {
+    const { buildWorkspaceIndexName } = s3vectors;
+    expect(buildWorkspaceIndexName("memory_items", "ws-1")).toBe("ws-1_memory_items");
+    expect(buildWorkspaceIndexName("resources", "ws-prod")).toBe("ws-prod_resources");
+    expect(buildWorkspaceIndexName("memory_items", undefined)).toBe("_default_memory_items");
+    expect(buildWorkspaceIndexName("memory_items")).toBe("_default_memory_items");
   });
 
   it("buildVectorMetadata excludes workspace_id", () => {
@@ -765,7 +763,7 @@ describe("buildDatabase factory for dynamodb", () => {
         vector_index: {
           provider: "s3vectors",
           vector_bucket_name: "test-bucket",
-          index_prefix: "test",
+
           dimension: 1536
         }
       },
