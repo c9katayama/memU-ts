@@ -15,6 +15,55 @@ export interface S3VectorsConfig {
   dimension: number;
 }
 
+/**
+ * Build a workspace-partitioned index suffix.
+ * When workspaceId is provided: "{workspaceId}_{baseSuffix}"
+ * When absent: "_default_{baseSuffix}"
+ */
+export const buildWorkspaceIndexSuffix = (baseSuffix: string, workspaceId?: string): string => {
+  return workspaceId ? `${workspaceId}_${baseSuffix}` : `_default_${baseSuffix}`;
+};
+
+/**
+ * Build S3 Vectors metadata from scope fields, excluding workspace_id
+ * (which is already partitioned by index name).
+ */
+export const buildVectorMetadata = (
+  scopeFields: string[],
+  record: Record<string, unknown>
+): Record<string, unknown> => {
+  const meta: Record<string, unknown> = {};
+  for (const f of scopeFields) {
+    if (f === "workspace_id") continue;
+    const v = record[f];
+    if (v != null) meta[f] = v;
+  }
+  return meta;
+};
+
+/**
+ * Strip workspace_id from a where clause and build an S3 Vectors filter.
+ * workspace_id is handled via index partitioning, not metadata filtering.
+ */
+export const buildVectorWhere = (where?: Record<string, unknown>): Record<string, unknown> | undefined => {
+  if (!where) return undefined;
+  const filtered: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(where)) {
+    if (k === "workspace_id") continue;
+    filtered[k] = v;
+  }
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+};
+
+/**
+ * Extract workspace_id from a record or where clause.
+ */
+export const extractWorkspaceId = (data?: Record<string, unknown>): string | undefined => {
+  if (!data) return undefined;
+  const val = data.workspace_id;
+  return typeof val === "string" ? val : undefined;
+};
+
 const createdIndexes = new Set<string>();
 
 /**

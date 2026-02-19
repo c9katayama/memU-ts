@@ -25,9 +25,12 @@
 ├──────────────────────────────────────────────────┤
 │  S3 Vectors (vector search)                      │
 │    Vector Bucket: {vector_bucket_name}            │
-│    ├── {prefix}_resources       (index)          │
-│    ├── {prefix}_memory_items    (index)          │
-│    └── {prefix}_memory_categories (index)        │
+│    Indexes partitioned by workspace_id:           │
+│    ├── {prefix}_{ws-001}_resources       (index) │
+│    ├── {prefix}_{ws-001}_memory_items    (index) │
+│    ├── {prefix}_{ws-001}_memory_categories(index)│
+│    ├── {prefix}_{ws-002}_resources       (index) │
+│    └── ...                                       │
 └──────────────────────────────────────────────────┘
 ```
 
@@ -85,13 +88,23 @@ DynamoDB は schemaless なので、scope フィールド（workspace_id, agent_
 
 1つの vector bucket に複数の index を配置する。bucket 名は設定で指定。
 
-#### Vector Index
+#### Vector Index — workspace_id パーティション分割
 
-エンティティ種別ごとに 1 index を作成:
+**workspace_id ごと × エンティティ種別**でインデックスを作成する。
+これにより、S3 Vectors のインデックスあたりベクトル数上限を workspace 単位で分散し、
+ワークスペース削除時のクリーンアップも容易になる。
 
-- `{prefix}_resources`
-- `{prefix}_memory_items`
-- `{prefix}_memory_categories`
+インデックス命名規則: `{prefix}_{workspace_id}_{entity_type}`
+
+例（prefix = `memu`）:
+- `memu_ws-001_resources`
+- `memu_ws-001_memory_items`
+- `memu_ws-001_memory_categories`
+- `memu_ws-002_resources`
+- `memu_ws-002_memory_items`
+- `memu_ws-002_memory_categories`
+
+workspace_id が未指定の場合は `{prefix}__default_{entity_type}` にフォールバックする。
 
 各 index の設定:
 - **dataType**: `float32`
@@ -104,25 +117,33 @@ DynamoDB の `id` をそのまま vector key として使用。
 
 #### Metadata
 
-S3 Vectors の metadata にスコープフィールドを保存し、`QueryVectors` の filter でスコープ絞り込みを行う:
+S3 Vectors の metadata には **workspace_id 以外の** スコープフィールドを保存する。
+workspace_id はインデックス名で既にパーティション分割されているため、メタデータには含めない。
 
 ```json
 {
-  "workspace_id": "ws-001",
-  "user_id": "user-001"
+  "agent_id": "agent-ux",
+  "channel_id": "C-product",
+  "user_id": "user-001",
+  "memory_purpose": "knowledge"
 }
 ```
+
+`QueryVectors` の filter で上記フィールドによるスコープ絞り込みを行う。
 
 #### ベクトル検索フロー
 
 ```
-vectorSearchItems(query_vec, top_k, where)
+vectorSearchItems(query_vec, top_k, where: { workspace_id, agent_id, ... })
+  ↓
+1. workspace_id を where から抽出 → インデックス名を決定
+2. workspace_id を where から除外 → 残りのフィールドで filter を構築
   ↓
 QueryVectors(
-  indexName: "{prefix}_memory_items",
+  indexName: "{prefix}_{workspace_id}_memory_items",
   topK: top_k,
   queryVector: { float32: query_vec },
-  filter: { workspace_id: { $eq: "ws-001" } },  // where から構築
+  filter: { agent_id: { $eq: "agent-ux" } },  // workspace_id は含まない
   returnDistance: true
 )
   ↓
@@ -130,6 +151,15 @@ distance → score 変換 (score = 1 - distance)
   ↓
 return [[id, score], ...]
 ```
+
+#### ヘルパー関数
+
+| 関数 | 用途 |
+|------|------|
+| `buildWorkspaceIndexSuffix(baseSuffix, workspaceId?)` | workspace_id 付きインデックスサフィックスを生成 |
+| `buildVectorMetadata(scopeFields, record)` | workspace_id を除外したメタデータを構築 |
+| `buildVectorWhere(where?)` | workspace_id を除外した検索フィルタを構築 |
+| `extractWorkspaceId(data?)` | レコードや where から workspace_id を抽出 |
 
 ## 設定
 

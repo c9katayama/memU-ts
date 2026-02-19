@@ -183,13 +183,13 @@ describe("DynamoDB Resource Repository", () => {
     // DynamoDB put was called
     expect(docClient.send).toHaveBeenCalled();
 
-    // S3 Vectors putVector was called
+    // S3 Vectors putVector was called with workspace-partitioned index suffix
     expect(s3vectors.putVector).toHaveBeenCalledWith(
       vectorsMock.config,
-      "resources",
+      "ws-1_resources",
       res.id,
       [0.1, 0.2, 0.3],
-      { workspace_id: "ws-1", user_id: "u-1" }
+      { user_id: "u-1" }  // workspace_id excluded from metadata (partitioned by index)
     );
   });
 
@@ -237,12 +237,13 @@ describe("DynamoDB Resource Repository", () => {
   it("deleteResource removes from cache and DynamoDB", async () => {
     const res = await repo.createResource({
       url: "del.txt", modality: "text", local_path: "/del",
-      embedding: [0.1, 0.2, 0.3]
+      embedding: [0.1, 0.2, 0.3],
+      user_data: { workspace_id: "ws-del" }
     });
     await repo.deleteResource(res.id);
     expect(repo.resources[res.id]).toBeUndefined();
     expect(s3vectors.deleteVectors).toHaveBeenCalledWith(
-      vectorsMock.config, "resources", [res.id]
+      vectorsMock.config, "ws-del_resources", [res.id]
     );
   });
 
@@ -521,6 +522,162 @@ describe("DynamoDB loadExisting", () => {
   });
 });
 
+describe("Workspace-partitioned S3 Vectors indexes", () => {
+  let docClient: DynamoDBDocumentClient;
+  let state: DatabaseState;
+  let vectorsMock: ReturnType<typeof createMockVectorsConfig>;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    const mock = createMockDocClient();
+    docClient = mock.client;
+    state = new DatabaseState();
+    vectorsMock = createMockVectorsConfig();
+  });
+
+  it("items in different workspaces are stored in separate vector indexes", async () => {
+    const repo = new DynamoDBMemoryItemRepository(
+      docClient, "test_memory_items", state, ["workspace_id", "agent_id"], vectorsMock.config
+    );
+
+    await repo.createItem({
+      memory_type: "knowledge", summary: "fact-A",
+      embedding: [1, 0, 0],
+      user_data: { workspace_id: "ws-alpha", agent_id: "a1" }
+    });
+    await repo.createItem({
+      memory_type: "knowledge", summary: "fact-B",
+      embedding: [0, 1, 0],
+      user_data: { workspace_id: "ws-beta", agent_id: "a2" }
+    });
+
+    // putVector called with workspace-partitioned suffixes
+    expect(s3vectors.putVector).toHaveBeenCalledTimes(2);
+    const call1Args = (s3vectors.putVector as ReturnType<typeof vi.fn>).mock.calls[0];
+    const call2Args = (s3vectors.putVector as ReturnType<typeof vi.fn>).mock.calls[1];
+    expect(call1Args[1]).toBe("ws-alpha_memory_items");
+    expect(call2Args[1]).toBe("ws-beta_memory_items");
+
+    // metadata should NOT contain workspace_id (it's partitioned by index)
+    expect(call1Args[4]).toEqual({ agent_id: "a1" });
+    expect(call2Args[4]).toEqual({ agent_id: "a2" });
+  });
+
+  it("vectorSearchItems routes to correct workspace index and strips workspace_id from filter", async () => {
+    const repo = new DynamoDBMemoryItemRepository(
+      docClient, "test_memory_items", state, ["workspace_id", "agent_id"], vectorsMock.config
+    );
+
+    await repo.createItem({
+      memory_type: "knowledge", summary: "ws-alpha item",
+      embedding: [1, 0, 0],
+      user_data: { workspace_id: "ws-alpha", agent_id: "a1" }
+    });
+    await repo.createItem({
+      memory_type: "knowledge", summary: "ws-beta item",
+      embedding: [1, 0, 0],
+      user_data: { workspace_id: "ws-beta", agent_id: "a2" }
+    });
+
+    // Search within ws-alpha
+    const results = await repo.vectorSearchItems(
+      [1, 0, 0], 5,
+      { workspace_id: "ws-alpha", agent_id: "a1" }
+    );
+
+    // queryVectors called with partitioned index and workspace_id stripped from where
+    expect(s3vectors.queryVectors).toHaveBeenCalledWith(
+      vectorsMock.config,
+      "ws-alpha_memory_items",
+      [1, 0, 0],
+      5,
+      { agent_id: "a1" }  // workspace_id stripped
+    );
+    expect(results.length).toBe(1);
+    expect(results[0][1]).toBeGreaterThan(0.9);
+  });
+
+  it("items without workspace_id use _default partition", async () => {
+    const repo = new DynamoDBMemoryItemRepository(
+      docClient, "test_memory_items", state, ["workspace_id"], vectorsMock.config
+    );
+
+    await repo.createItem({
+      memory_type: "knowledge", summary: "orphan",
+      embedding: [1, 0, 0]
+    });
+
+    const callArgs = (s3vectors.putVector as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(callArgs[1]).toBe("_default_memory_items");
+  });
+
+  it("clearItems targets correct workspace index for vector deletion", async () => {
+    const repo = new DynamoDBMemoryItemRepository(
+      docClient, "test_memory_items", state, ["workspace_id"], vectorsMock.config
+    );
+
+    await repo.createItem({
+      memory_type: "knowledge", summary: "to-clear",
+      embedding: [1, 0, 0],
+      user_data: { workspace_id: "ws-clear" }
+    });
+
+    await repo.clearItems({ workspace_id: "ws-clear" });
+
+    expect(s3vectors.deleteVectors).toHaveBeenCalledWith(
+      vectorsMock.config,
+      "ws-clear_memory_items",
+      expect.any(Array)
+    );
+  });
+
+  it("deleteItem uses workspace_id from the existing record", async () => {
+    const repo = new DynamoDBMemoryItemRepository(
+      docClient, "test_memory_items", state, ["workspace_id"], vectorsMock.config
+    );
+
+    const item = await repo.createItem({
+      memory_type: "knowledge", summary: "delete-me",
+      embedding: [1, 0, 0],
+      user_data: { workspace_id: "ws-del" }
+    });
+
+    await repo.deleteItem(item.id);
+
+    expect(s3vectors.deleteVectors).toHaveBeenCalledWith(
+      vectorsMock.config,
+      "ws-del_memory_items",
+      [item.id]
+    );
+  });
+
+  it("resource and category repos also use workspace partitioning", async () => {
+    const resRepo = new DynamoDBResourceRepository(
+      docClient, "test_resources", state, ["workspace_id", "user_id"], vectorsMock.config
+    );
+    const catRepo = new DynamoDBMemoryCategoryRepository(
+      docClient, "test_memory_categories", state, ["workspace_id"], vectorsMock.config
+    );
+
+    await resRepo.createResource({
+      url: "f.txt", modality: "text", local_path: "/f",
+      embedding: [1, 0, 0],
+      user_data: { workspace_id: "ws-r", user_id: "u1" }
+    });
+    await catRepo.getOrCreateCategory({
+      name: "cat1", description: "d",
+      embedding: [0, 1, 0],
+      user_data: { workspace_id: "ws-c" }
+    });
+
+    const resCalls = (s3vectors.putVector as ReturnType<typeof vi.fn>).mock.calls;
+    expect(resCalls[0][1]).toBe("ws-r_resources");
+    expect(resCalls[0][4]).toEqual({ user_id: "u1" }); // workspace_id excluded
+    expect(resCalls[1][1]).toBe("ws-c_memory_categories");
+    expect(resCalls[1][4]).toEqual({}); // only workspace_id was scope field, excluded
+  });
+});
+
 describe("S3 Vectors helpers", () => {
   it("buildFilter converts where to S3 Vectors filter format", () => {
     const { buildFilter } = s3vectors;
@@ -541,6 +698,40 @@ describe("S3 Vectors helpers", () => {
     expect(buildFilter({ status__in: ["active", "pending"] })).toEqual({
       status: { $in: ["active", "pending"] }
     });
+  });
+
+  it("buildWorkspaceIndexSuffix creates workspace-partitioned names", () => {
+    const { buildWorkspaceIndexSuffix } = s3vectors;
+    expect(buildWorkspaceIndexSuffix("memory_items", "ws-1")).toBe("ws-1_memory_items");
+    expect(buildWorkspaceIndexSuffix("resources", "ws-prod")).toBe("ws-prod_resources");
+    expect(buildWorkspaceIndexSuffix("memory_items", undefined)).toBe("_default_memory_items");
+    expect(buildWorkspaceIndexSuffix("memory_items")).toBe("_default_memory_items");
+  });
+
+  it("buildVectorMetadata excludes workspace_id", () => {
+    const { buildVectorMetadata } = s3vectors;
+    const fields = ["workspace_id", "agent_id", "user_id"];
+    const record = { workspace_id: "ws-1", agent_id: "a1", user_id: "u1" };
+    expect(buildVectorMetadata(fields, record)).toEqual({ agent_id: "a1", user_id: "u1" });
+
+    // null values are excluded
+    expect(buildVectorMetadata(fields, { workspace_id: "ws-1", agent_id: null as any })).toEqual({});
+  });
+
+  it("buildVectorWhere strips workspace_id from where clause", () => {
+    const { buildVectorWhere } = s3vectors;
+    expect(buildVectorWhere(undefined)).toBeUndefined();
+    expect(buildVectorWhere({ workspace_id: "ws-1" })).toBeUndefined();
+    expect(buildVectorWhere({ workspace_id: "ws-1", agent_id: "a1" })).toEqual({ agent_id: "a1" });
+    expect(buildVectorWhere({ agent_id: "a1", user_id: "u1" })).toEqual({ agent_id: "a1", user_id: "u1" });
+  });
+
+  it("extractWorkspaceId extracts string workspace_id", () => {
+    const { extractWorkspaceId } = s3vectors;
+    expect(extractWorkspaceId(undefined)).toBeUndefined();
+    expect(extractWorkspaceId({})).toBeUndefined();
+    expect(extractWorkspaceId({ workspace_id: "ws-1" })).toBe("ws-1");
+    expect(extractWorkspaceId({ workspace_id: 123 as any })).toBeUndefined();
   });
 });
 

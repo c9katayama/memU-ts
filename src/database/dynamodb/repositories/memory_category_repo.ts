@@ -1,11 +1,11 @@
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { createBaseRecord, type MemoryCategory } from "../../models.js";
 import { matchesWhereCached, putItem, deleteWhere, scanAll, buildDynamoItem } from "../base.js";
-import { putVector, deleteVectors, queryVectors, type S3VectorsConfig } from "../s3vectors.js";
+import { putVector, deleteVectors, queryVectors, buildWorkspaceIndexSuffix, buildVectorMetadata, buildVectorWhere, extractWorkspaceId, type S3VectorsConfig } from "../s3vectors.js";
 import type { MemoryCategoryRepo } from "../../interfaces.js";
 import type { DatabaseState } from "../../state.js";
 
-const INDEX_SUFFIX = "memory_categories";
+const BASE_SUFFIX = "memory_categories";
 
 const KNOWN_FIELDS = new Set([
   "id", "name", "description", "summary", "created_at", "updated_at"
@@ -78,12 +78,10 @@ export class DynamoDBMemoryCategoryRepository implements MemoryCategoryRepo {
     await putItem(this.client, this.tableName, item);
 
     if (this.vectorsConfig && record.embedding) {
-      const meta: Record<string, unknown> = {};
-      for (const f of this.scopeFields) {
-        const v = (record as Record<string, unknown>)[f];
-        if (v != null) meta[f] = v;
-      }
-      await putVector(this.vectorsConfig, INDEX_SUFFIX, record.id, record.embedding, meta);
+      const wsId = extractWorkspaceId(record as Record<string, unknown>);
+      const indexSuffix = buildWorkspaceIndexSuffix(BASE_SUFFIX, wsId);
+      const meta = buildVectorMetadata(this.scopeFields, record as Record<string, unknown>);
+      await putVector(this.vectorsConfig, indexSuffix, record.id, record.embedding, meta);
     }
 
     this.categories[record.id] = record;
@@ -139,12 +137,10 @@ export class DynamoDBMemoryCategoryRepository implements MemoryCategoryRepo {
     await putItem(this.client, this.tableName, item);
 
     if (this.vectorsConfig && updated.embedding) {
-      const meta: Record<string, unknown> = {};
-      for (const f of this.scopeFields) {
-        const v = (updated as Record<string, unknown>)[f];
-        if (v != null) meta[f] = v;
-      }
-      await putVector(this.vectorsConfig, INDEX_SUFFIX, updated.id, updated.embedding, meta);
+      const wsId = extractWorkspaceId(updated as Record<string, unknown>);
+      const indexSuffix = buildWorkspaceIndexSuffix(BASE_SUFFIX, wsId);
+      const meta = buildVectorMetadata(this.scopeFields, updated as Record<string, unknown>);
+      await putVector(this.vectorsConfig, indexSuffix, updated.id, updated.embedding, meta);
     }
     return updated;
   }
@@ -159,7 +155,9 @@ export class DynamoDBMemoryCategoryRepository implements MemoryCategoryRepo {
     }
     const deletedIds = await deleteWhere(this.client, this.tableName, where);
     if (this.vectorsConfig && deletedIds.length) {
-      await deleteVectors(this.vectorsConfig, INDEX_SUFFIX, deletedIds);
+      const wsId = extractWorkspaceId(where);
+      const indexSuffix = buildWorkspaceIndexSuffix(BASE_SUFFIX, wsId);
+      await deleteVectors(this.vectorsConfig, indexSuffix, deletedIds);
     }
     return deleted;
   }
@@ -170,7 +168,10 @@ export class DynamoDBMemoryCategoryRepository implements MemoryCategoryRepo {
     where?: Record<string, unknown>
   ): Promise<Array<[string, number]>> {
     if (!this.vectorsConfig) return [];
-    return queryVectors(this.vectorsConfig, INDEX_SUFFIX, query_vec, top_k, where);
+    const wsId = extractWorkspaceId(where);
+    const indexSuffix = buildWorkspaceIndexSuffix(BASE_SUFFIX, wsId);
+    const vectorWhere = buildVectorWhere(where);
+    return queryVectors(this.vectorsConfig, indexSuffix, query_vec, top_k, vectorWhere);
   }
 
   async loadExisting(): Promise<void> {
