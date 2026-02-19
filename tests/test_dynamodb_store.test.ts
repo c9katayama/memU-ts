@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { DatabaseState } from "../src/database/state.js";
 import { DynamoDBResourceRepository } from "../src/database/dynamodb/repositories/resource_repo.js";
 import { DynamoDBMemoryItemRepository } from "../src/database/dynamodb/repositories/memory_item_repo.js";
 import { DynamoDBMemoryCategoryRepository } from "../src/database/dynamodb/repositories/memory_category_repo.js";
@@ -46,13 +45,35 @@ const createMockDocClient = (): { client: DynamoDBDocumentClient; tables: Record
         const item = table.find((i: DDBItem) => i.id === input.Key.id);
         return { Item: item ?? null };
       }
+      if (name === "BatchGetCommand") {
+        const tableEntries = Object.entries(input.RequestItems) as [string, any][];
+        const responses: Record<string, DDBItem[]> = {};
+        for (const [tbl, { Keys }] of tableEntries) {
+          const table = getTable(tbl);
+          responses[tbl] = Keys.map((k: any) => table.find((i: DDBItem) => i.id === k.id)).filter(Boolean);
+        }
+        return { Responses: responses };
+      }
       if (name === "QueryCommand") {
-        // GSI query: filter by the key value
         const table = getTable(input.TableName);
-        const keyName = Object.keys(input.ExpressionAttributeNames)[0].replace("#", "");
-        const actualKeyName = input.ExpressionAttributeNames[Object.keys(input.ExpressionAttributeNames)[0]];
-        const keyValue = input.ExpressionAttributeValues[":v"];
-        const items = table.filter((i: DDBItem) => i[actualKeyName] === keyValue);
+        // Extract partition key name and value
+        const pkAlias = Object.keys(input.ExpressionAttributeNames).find((k) => k === "#pk") ?? Object.keys(input.ExpressionAttributeNames)[0];
+        const pkName = input.ExpressionAttributeNames[pkAlias];
+        const pkValueAlias = pkAlias === "#pk" ? ":pkval" : ":v";
+        const pkValue = input.ExpressionAttributeValues[pkValueAlias];
+        let items = table.filter((i: DDBItem) => i[pkName] === pkValue);
+        // Apply FilterExpression (simple: parse "#fN = :fN" patterns)
+        if (input.FilterExpression) {
+          const filterParts = (input.FilterExpression as string).split(" AND ");
+          for (const part of filterParts) {
+            const match = part.trim().match(/^(#\w+)\s*=\s*(:\w+)$/);
+            if (match) {
+              const fieldName = input.ExpressionAttributeNames[match[1]];
+              const fieldValue = input.ExpressionAttributeValues[match[2]];
+              items = items.filter((i: DDBItem) => i[fieldName] === fieldValue);
+            }
+          }
+        }
         return { Items: items, LastEvaluatedKey: undefined };
       }
       return {};
@@ -150,7 +171,6 @@ const createMockVectorsConfig = (): {
 
 describe("DynamoDB Resource Repository", () => {
   let docClient: DynamoDBDocumentClient;
-  let state: DatabaseState;
   let vectorsMock: ReturnType<typeof createMockVectorsConfig>;
   let repo: DynamoDBResourceRepository;
 
@@ -158,10 +178,9 @@ describe("DynamoDB Resource Repository", () => {
     vi.restoreAllMocks();
     const mock = createMockDocClient();
     docClient = mock.client;
-    state = new DatabaseState();
     vectorsMock = createMockVectorsConfig();
     repo = new DynamoDBResourceRepository(
-      docClient, "test_resources", state, ["workspace_id", "user_id"], vectorsMock.config
+      docClient, "test_resources", ["workspace_id", "user_id"], vectorsMock.config
     );
   });
 
@@ -176,7 +195,7 @@ describe("DynamoDB Resource Repository", () => {
 
     expect(res.id).toBeDefined();
     expect(res.url).toBe("file:///test.txt");
-    expect(repo.resources[res.id]).toBeDefined();
+    const fetched = await repo.getResource(res.id); expect(fetched).toBeDefined();
 
     // DynamoDB put was called
     expect(docClient.send).toHaveBeenCalled();
@@ -197,8 +216,8 @@ describe("DynamoDB Resource Repository", () => {
       modality: "text",
       local_path: "/tmp/test.txt"
     });
-    expect(repo.getResource(res.id)).toEqual(res);
-    expect(repo.getResource("nonexistent")).toBeNull();
+    expect(await repo.getResource(res.id)).toEqual(res);
+    expect(await repo.getResource("nonexistent")).toBeNull();
   });
 
   it("listResources filters by where", async () => {
@@ -211,10 +230,10 @@ describe("DynamoDB Resource Repository", () => {
       user_data: { workspace_id: "ws-2", user_id: "u-2" }
     });
 
-    const all = repo.listResources();
+    const all = await repo.listResources();
     expect(Object.keys(all)).toHaveLength(2);
 
-    const filtered = repo.listResources({ workspace_id: "ws-1" });
+    const filtered = await repo.listResources({ workspace_id: "ws-1" });
     expect(Object.keys(filtered)).toHaveLength(1);
     expect(Object.values(filtered)[0].url).toBe("a.txt");
   });
@@ -229,7 +248,7 @@ describe("DynamoDB Resource Repository", () => {
       embedding: [0.4, 0.5, 0.6]
     });
     expect(updated.url).toBe("new.txt");
-    expect(repo.resources[res.id].url).toBe("new.txt");
+    const fetchedUpdated = await repo.getResource(res.id); expect(fetchedUpdated!.url).toBe("new.txt");
   });
 
   it("deleteResource removes from cache and DynamoDB", async () => {
@@ -239,7 +258,7 @@ describe("DynamoDB Resource Repository", () => {
       user_data: { workspace_id: "ws-del" }
     });
     await repo.deleteResource(res.id);
-    expect(repo.resources[res.id]).toBeUndefined();
+    const fetchedDeleted = await repo.getResource(res.id); expect(fetchedDeleted).toBeNull();
     expect(s3vectors.deleteVectors).toHaveBeenCalledWith(
       vectorsMock.config, "ws-del_resources", [res.id]
     );
@@ -275,13 +294,14 @@ describe("DynamoDB Resource Repository", () => {
     const deleted = await repo.clearResources({ workspace_id: "ws-1" });
     expect(Object.keys(deleted)).toHaveLength(1);
     expect(deleted[r1.id]).toBeDefined();
-    expect(Object.keys(repo.resources)).toHaveLength(1);
+    // ws-2 resource should still exist
+    const remaining = await repo.listResources({ workspace_id: "ws-2" });
+    expect(Object.keys(remaining)).toHaveLength(1);
   });
 });
 
 describe("DynamoDB Memory Item Repository", () => {
   let docClient: DynamoDBDocumentClient;
-  let state: DatabaseState;
   let vectorsMock: ReturnType<typeof createMockVectorsConfig>;
   let repo: DynamoDBMemoryItemRepository;
 
@@ -289,10 +309,9 @@ describe("DynamoDB Memory Item Repository", () => {
     vi.restoreAllMocks();
     const mock = createMockDocClient();
     docClient = mock.client;
-    state = new DatabaseState();
     vectorsMock = createMockVectorsConfig();
     repo = new DynamoDBMemoryItemRepository(
-      docClient, "test_memory_items", state, ["workspace_id"], vectorsMock.config
+      docClient, "test_memory_items", ["workspace_id"], vectorsMock.config
     );
   });
 
@@ -304,7 +323,7 @@ describe("DynamoDB Memory Item Repository", () => {
       user_data: { workspace_id: "ws-1" }
     });
     expect(item.summary).toBe("User likes coffee");
-    expect(repo.items[item.id]).toBeDefined();
+    const fetchedItem = await repo.getItem(item.id); expect(fetchedItem).toBeDefined();
 
     const updated = await repo.updateItem({
       item_id: item.id,
@@ -312,10 +331,10 @@ describe("DynamoDB Memory Item Repository", () => {
     });
     expect(updated.summary).toBe("User likes dark roast coffee");
 
-    expect(repo.getItem(item.id)?.summary).toBe("User likes dark roast coffee");
+    expect((await repo.getItem(item.id))?.summary).toBe("User likes dark roast coffee");
 
     await repo.deleteItem(item.id);
-    expect(repo.getItem(item.id)).toBeNull();
+    expect(await repo.getItem(item.id)).toBeNull();
   });
 
   it("listItems filters by scope", async () => {
@@ -328,7 +347,7 @@ describe("DynamoDB Memory Item Repository", () => {
       user_data: { workspace_id: "ws-2" }
     });
 
-    const ws1 = repo.listItems({ workspace_id: "ws-1" });
+    const ws1 = await repo.listItems({ workspace_id: "ws-1" });
     expect(Object.keys(ws1)).toHaveLength(1);
     expect(Object.values(ws1)[0].summary).toBe("A");
   });
@@ -359,14 +378,14 @@ describe("DynamoDB Memory Item Repository", () => {
       user_data: { workspace_id: "ws-1" }
     });
     await repo.clearItems({ workspace_id: "ws-1" });
-    expect(Object.keys(repo.items)).toHaveLength(0);
+    const remaining = await repo.listItems({ workspace_id: "ws-1" });
+    expect(Object.keys(remaining)).toHaveLength(0);
     expect(s3vectors.deleteVectors).toHaveBeenCalled();
   });
 });
 
 describe("DynamoDB Memory Category Repository", () => {
   let docClient: DynamoDBDocumentClient;
-  let state: DatabaseState;
   let vectorsMock: ReturnType<typeof createMockVectorsConfig>;
   let repo: DynamoDBMemoryCategoryRepository;
 
@@ -374,10 +393,9 @@ describe("DynamoDB Memory Category Repository", () => {
     vi.restoreAllMocks();
     const mock = createMockDocClient();
     docClient = mock.client;
-    state = new DatabaseState();
     vectorsMock = createMockVectorsConfig();
     repo = new DynamoDBMemoryCategoryRepository(
-      docClient, "test_memory_categories", state, ["workspace_id"], vectorsMock.config
+      docClient, "test_memory_categories", ["workspace_id"], vectorsMock.config
     );
   });
 
@@ -442,16 +460,14 @@ describe("DynamoDB Memory Category Repository", () => {
 
 describe("DynamoDB CategoryItem Repository", () => {
   let docClient: DynamoDBDocumentClient;
-  let state: DatabaseState;
   let repo: DynamoDBCategoryItemRepository;
 
   beforeEach(() => {
     vi.restoreAllMocks();
     const mock = createMockDocClient();
     docClient = mock.client;
-    state = new DatabaseState();
     repo = new DynamoDBCategoryItemRepository(
-      docClient, "test_category_items", state, ["workspace_id"]
+      docClient, "test_category_items", ["workspace_id"]
     );
   });
 
@@ -463,17 +479,20 @@ describe("DynamoDB CategoryItem Repository", () => {
     const rel2 = await repo.linkItemCategory("item-1", "cat-1", { workspace_id: "ws-1" });
     expect(rel2.id).toBe(rel.id); // returns existing
 
-    expect(repo.relations).toHaveLength(1);
+    const allRels = await repo.getItemCategories("item-1");
+    expect(allRels).toHaveLength(1);
   });
 
   it("unlinkItemCategory removes the relation", async () => {
     await repo.linkItemCategory("item-1", "cat-1");
     await repo.linkItemCategory("item-1", "cat-2");
-    expect(repo.relations).toHaveLength(2);
+    const before = await repo.getItemCategories("item-1");
+    expect(before).toHaveLength(2);
 
     await repo.unlinkItemCategory("item-1", "cat-1");
-    expect(repo.relations).toHaveLength(1);
-    expect(repo.relations[0].category_id).toBe("cat-2");
+    const after = await repo.getItemCategories("item-1");
+    expect(after).toHaveLength(1);
+    expect(after[0].category_id).toBe("cat-2");
   });
 
   it("getItemCategories returns only matching", async () => {
@@ -481,7 +500,7 @@ describe("DynamoDB CategoryItem Repository", () => {
     await repo.linkItemCategory("item-1", "cat-2");
     await repo.linkItemCategory("item-2", "cat-1");
 
-    const cats = repo.getItemCategories("item-1");
+    const cats = await repo.getItemCategories("item-1");
     expect(cats).toHaveLength(2);
   });
 
@@ -489,7 +508,7 @@ describe("DynamoDB CategoryItem Repository", () => {
     await repo.linkItemCategory("item-1", "cat-1", { workspace_id: "ws-1" });
     await repo.linkItemCategory("item-2", "cat-1", { workspace_id: "ws-2" });
 
-    const ws1 = repo.listRelations({ workspace_id: "ws-1" });
+    const ws1 = await repo.listRelations({ workspace_id: "ws-1" });
     expect(ws1).toHaveLength(1);
   });
 });
@@ -508,34 +527,38 @@ describe("DynamoDB loadExisting", () => {
       }
     ];
 
-    const state = new DatabaseState();
     const repo = new DynamoDBMemoryItemRepository(
-      client, "test_memory_items", state, ["workspace_id"], null
+      client, "test_memory_items", ["workspace_id"], null
     );
 
+    // loadExisting is a no-op in cacheless DynamoDB provider
     await repo.loadExisting();
-    expect(Object.keys(repo.items)).toHaveLength(1);
-    expect(repo.items["item-1"].summary).toBe("loaded from DynamoDB");
-    expect((repo.items["item-1"] as Record<string, unknown>).workspace_id).toBe("ws-1");
+
+    // items getter returns empty (no cache)
+    expect(Object.keys(repo.items)).toHaveLength(0);
+
+    // But getItem queries DynamoDB directly
+    const item = await repo.getItem("item-1");
+    expect(item).not.toBeNull();
+    expect(item!.summary).toBe("loaded from DynamoDB");
+    expect((item as Record<string, unknown>).workspace_id).toBe("ws-1");
   });
 });
 
 describe("Workspace-partitioned S3 Vectors indexes", () => {
   let docClient: DynamoDBDocumentClient;
-  let state: DatabaseState;
   let vectorsMock: ReturnType<typeof createMockVectorsConfig>;
 
   beforeEach(() => {
     vi.restoreAllMocks();
     const mock = createMockDocClient();
     docClient = mock.client;
-    state = new DatabaseState();
     vectorsMock = createMockVectorsConfig();
   });
 
   it("items in different workspaces are stored in separate vector indexes", async () => {
     const repo = new DynamoDBMemoryItemRepository(
-      docClient, "test_memory_items", state, ["workspace_id", "agent_id"], vectorsMock.config
+      docClient, "test_memory_items", ["workspace_id", "agent_id"], vectorsMock.config
     );
 
     await repo.createItem({
@@ -563,7 +586,7 @@ describe("Workspace-partitioned S3 Vectors indexes", () => {
 
   it("vectorSearchItems routes to correct workspace index and strips workspace_id from filter", async () => {
     const repo = new DynamoDBMemoryItemRepository(
-      docClient, "test_memory_items", state, ["workspace_id", "agent_id"], vectorsMock.config
+      docClient, "test_memory_items", ["workspace_id", "agent_id"], vectorsMock.config
     );
 
     await repo.createItem({
@@ -597,7 +620,7 @@ describe("Workspace-partitioned S3 Vectors indexes", () => {
 
   it("items without workspace_id use _default partition", async () => {
     const repo = new DynamoDBMemoryItemRepository(
-      docClient, "test_memory_items", state, ["workspace_id"], vectorsMock.config
+      docClient, "test_memory_items", ["workspace_id"], vectorsMock.config
     );
 
     await repo.createItem({
@@ -611,7 +634,7 @@ describe("Workspace-partitioned S3 Vectors indexes", () => {
 
   it("clearItems targets correct workspace index for vector deletion", async () => {
     const repo = new DynamoDBMemoryItemRepository(
-      docClient, "test_memory_items", state, ["workspace_id"], vectorsMock.config
+      docClient, "test_memory_items", ["workspace_id"], vectorsMock.config
     );
 
     await repo.createItem({
@@ -631,7 +654,7 @@ describe("Workspace-partitioned S3 Vectors indexes", () => {
 
   it("deleteItem uses workspace_id from the existing record", async () => {
     const repo = new DynamoDBMemoryItemRepository(
-      docClient, "test_memory_items", state, ["workspace_id"], vectorsMock.config
+      docClient, "test_memory_items", ["workspace_id"], vectorsMock.config
     );
 
     const item = await repo.createItem({
@@ -651,10 +674,10 @@ describe("Workspace-partitioned S3 Vectors indexes", () => {
 
   it("resource and category repos also use workspace partitioning", async () => {
     const resRepo = new DynamoDBResourceRepository(
-      docClient, "test_resources", state, ["workspace_id", "user_id"], vectorsMock.config
+      docClient, "test_resources", ["workspace_id", "user_id"], vectorsMock.config
     );
     const catRepo = new DynamoDBMemoryCategoryRepository(
-      docClient, "test_memory_categories", state, ["workspace_id"], vectorsMock.config
+      docClient, "test_memory_categories", ["workspace_id"], vectorsMock.config
     );
 
     await resRepo.createResource({

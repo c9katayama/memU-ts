@@ -8,7 +8,7 @@ import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { S3VectorsClient } from "@aws-sdk/client-s3vectors";
 import { CreateVectorBucketCommand, GetVectorBucketCommand } from "@aws-sdk/client-s3vectors";
 import type { Database as DatabaseInterface } from "../interfaces.js";
-import { DatabaseState } from "../state.js";
+import type { Resource, MemoryItem, MemoryCategory, CategoryItem } from "../models.js";
 import { DynamoDBResourceRepository } from "./repositories/resource_repo.js";
 import { DynamoDBMemoryItemRepository } from "./repositories/memory_item_repo.js";
 import { DynamoDBMemoryCategoryRepository } from "./repositories/memory_category_repo.js";
@@ -31,10 +31,11 @@ export interface DynamoDBStoreConfig {
 const TABLE_NAMES = ["resources", "memory_items", "memory_categories", "category_items"] as const;
 
 export class DynamoDBStore implements DatabaseInterface {
-  resources: DatabaseInterface["resources"];
-  items: DatabaseInterface["items"];
-  categories: DatabaseInterface["categories"];
-  relations: DatabaseInterface["relations"];
+  /** Interface compliance — always empty for DynamoDB (queries go direct) */
+  resources: Record<string, Resource> = {};
+  items: Record<string, MemoryItem> = {};
+  categories: Record<string, MemoryCategory> = {};
+  relations: CategoryItem[] = [];
 
   resource_repo: DatabaseInterface["resource_repo"];
   memory_category_repo: DatabaseInterface["memory_category_repo"];
@@ -44,7 +45,6 @@ export class DynamoDBStore implements DatabaseInterface {
   private readonly ddbClient: DynamoDBClientType;
   private readonly docClient: DynamoDBDocumentClient;
   private readonly s3vClient: S3VectorsClient | null;
-  private readonly state: DatabaseState;
   private readonly readyPromise: Promise<void>;
 
   constructor(config: DynamoDBStoreConfig) {
@@ -74,12 +74,6 @@ export class DynamoDBStore implements DatabaseInterface {
       this.s3vClient = null;
     }
 
-    this.state = new DatabaseState();
-    this.resources = this.state.resources;
-    this.items = this.state.items;
-    this.categories = this.state.categories;
-    this.relations = this.state.relations;
-
     const tableNames = {
       resources: `${prefix}_resources`,
       memory_items: `${prefix}_memory_items`,
@@ -88,16 +82,16 @@ export class DynamoDBStore implements DatabaseInterface {
     };
 
     this.resource_repo = new DynamoDBResourceRepository(
-      this.docClient, tableNames.resources, this.state, config.scopeFields, vectorsConfig
+      this.docClient, tableNames.resources, config.scopeFields, vectorsConfig
     );
     this.memory_item_repo = new DynamoDBMemoryItemRepository(
-      this.docClient, tableNames.memory_items, this.state, config.scopeFields, vectorsConfig
+      this.docClient, tableNames.memory_items, config.scopeFields, vectorsConfig
     );
     this.memory_category_repo = new DynamoDBMemoryCategoryRepository(
-      this.docClient, tableNames.memory_categories, this.state, config.scopeFields, vectorsConfig
+      this.docClient, tableNames.memory_categories, config.scopeFields, vectorsConfig
     );
     this.category_item_repo = new DynamoDBCategoryItemRepository(
-      this.docClient, tableNames.category_items, this.state, config.scopeFields
+      this.docClient, tableNames.category_items, config.scopeFields
     );
 
     this.readyPromise = this.initialize(config, tableNames, vectorsConfig);
@@ -119,10 +113,7 @@ export class DynamoDBStore implements DatabaseInterface {
       await this.validateTables(tableNames);
     }
 
-    await this.resource_repo.loadExisting();
-    await this.memory_category_repo.loadExisting();
-    await this.memory_item_repo.loadExisting();
-    await this.category_item_repo.loadExisting();
+    // No loadExisting() calls — Plan B queries DynamoDB directly
   }
 
   private async ensureTables(tableNames: Record<string, string>): Promise<void> {
@@ -138,24 +129,36 @@ export class DynamoDBStore implements DatabaseInterface {
   }
 
   private async createTable(tableName: string, tableKey: string): Promise<void> {
+    const attributeDefinitions: Array<{ AttributeName: string; AttributeType: string }> = [
+      { AttributeName: "id", AttributeType: "S" }
+    ];
+    const globalSecondaryIndexes: Array<Record<string, unknown>> = [];
+
+    // All tables get gsi_workspace_id for efficient scoped queries
+    attributeDefinitions.push({ AttributeName: "workspace_id", AttributeType: "S" });
+    globalSecondaryIndexes.push({
+      IndexName: "gsi_workspace_id",
+      KeySchema: [{ AttributeName: "workspace_id", KeyType: "HASH" }],
+      Projection: { ProjectionType: "ALL" }
+    });
+
+    // category_items also needs gsi_item_id
+    if (tableKey === "category_items") {
+      attributeDefinitions.push({ AttributeName: "item_id", AttributeType: "S" });
+      globalSecondaryIndexes.push({
+        IndexName: "gsi_item_id",
+        KeySchema: [{ AttributeName: "item_id", KeyType: "HASH" }],
+        Projection: { ProjectionType: "ALL" }
+      });
+    }
+
     const params: Record<string, unknown> = {
       TableName: tableName,
       KeySchema: [{ AttributeName: "id", KeyType: "HASH" }],
-      AttributeDefinitions: [{ AttributeName: "id", AttributeType: "S" }],
-      BillingMode: "PAY_PER_REQUEST"
+      AttributeDefinitions: attributeDefinitions,
+      BillingMode: "PAY_PER_REQUEST",
+      GlobalSecondaryIndexes: globalSecondaryIndexes
     };
-
-    // category_items needs a GSI on item_id
-    if (tableKey === "category_items") {
-      (params as any).AttributeDefinitions.push({ AttributeName: "item_id", AttributeType: "S" });
-      (params as any).GlobalSecondaryIndexes = [
-        {
-          IndexName: "gsi_item_id",
-          KeySchema: [{ AttributeName: "item_id", KeyType: "HASH" }],
-          Projection: { ProjectionType: "ALL" }
-        }
-      ];
-    }
 
     await this.ddbClient.send(new CreateTableCommand(params as any));
     // Wait for table to become active

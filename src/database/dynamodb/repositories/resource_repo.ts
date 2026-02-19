@@ -1,11 +1,14 @@
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { createBaseRecord, type Resource } from "../../models.js";
-import { matchesWhereCached, putItem, deleteItemById, deleteWhere, scanAll, buildDynamoItem } from "../base.js";
+import { getItemById, putItem, deleteItemById, deleteWhere, queryByGSI, scanAll, buildDynamoItem } from "../base.js";
 import { putVector, deleteVectors, queryVectors, buildWorkspaceIndexName, buildVectorMetadata, buildVectorWhere, extractWorkspaceId, type S3VectorsConfig } from "../s3vectors.js";
 import type { ResourceRepo } from "../../interfaces.js";
-import type { DatabaseState } from "../../state.js";
 
 const ENTITY_TYPE = "resources";
+
+const KNOWN_FIELDS = new Set([
+  "id", "url", "modality", "local_path", "preprocessed_path", "caption", "created_at", "updated_at"
+]);
 
 const rowToResource = (row: Record<string, unknown>): Resource => ({
   id: row.id as string,
@@ -19,56 +22,92 @@ const rowToResource = (row: Record<string, unknown>): Resource => ({
   updated_at: new Date(row.updated_at as string),
   // spread scope fields
   ...Object.fromEntries(
-    Object.entries(row).filter(
-      ([k]) =>
-        !["id", "url", "modality", "local_path", "preprocessed_path", "caption", "created_at", "updated_at"].includes(k)
-    )
+    Object.entries(row).filter(([k]) => !KNOWN_FIELDS.has(k))
   )
 });
 
 export class DynamoDBResourceRepository implements ResourceRepo {
-  resources: Record<string, Resource>;
+  /** Interface compliance — always empty for DynamoDB (not used by app code) */
+  resources: Record<string, Resource> = {};
 
   constructor(
     private readonly client: DynamoDBDocumentClient,
     private readonly tableName: string,
-    private readonly state: DatabaseState,
     private readonly scopeFields: string[],
     private readonly vectorsConfig: S3VectorsConfig | null
-  ) {
-    this.resources = state.resources;
+  ) {}
+
+  async getResource(id: string): Promise<Resource | null> {
+    const row = await getItemById(this.client, this.tableName, id);
+    if (!row) return null;
+    return rowToResource(row as Record<string, unknown>);
   }
 
-  getResource(id: string): Resource | null {
-    return this.resources[id] ?? null;
-  }
-
-  listResources(where?: Record<string, unknown>): Record<string, Resource> {
-    if (!where || Object.keys(where).length === 0) {
-      return { ...this.resources };
+  async listResources(where?: Record<string, unknown>): Promise<Record<string, Resource>> {
+    const wsId = extractWorkspaceId(where);
+    let rows: Record<string, unknown>[];
+    if (wsId) {
+      rows = await queryByGSI(
+        this.client, this.tableName, "gsi_workspace_id",
+        "workspace_id", wsId, where
+      );
+    } else {
+      const { scanAll } = await import("../base.js");
+      const allRows = await scanAll(this.client, this.tableName);
+      if (where && Object.keys(where).length > 0) {
+        const { matchesWhere } = await import("../../inmemory/filter.js");
+        rows = allRows.filter((r) => matchesWhere(r as Record<string, unknown>, where));
+      } else {
+        rows = allRows;
+      }
     }
     const out: Record<string, Resource> = {};
-    for (const [id, res] of Object.entries(this.resources)) {
-      if (matchesWhereCached(res as Record<string, unknown>, where)) {
-        out[id] = res;
-      }
+    for (const row of rows) {
+      const res = rowToResource(row as Record<string, unknown>);
+      out[res.id] = res;
     }
     return out;
   }
 
   async clearResources(where?: Record<string, unknown>): Promise<Record<string, Resource>> {
-    const deleted: Record<string, Resource> = {};
-    for (const [id, res] of Object.entries(this.resources)) {
-      if (!where || matchesWhereCached(res as Record<string, unknown>, where)) {
-        deleted[id] = res;
-        delete this.resources[id];
+    const wsId = extractWorkspaceId(where);
+    let deletedIds: string[];
+    let deletedRows: Record<string, unknown>[];
+
+    if (wsId) {
+      deletedRows = await queryByGSI(
+        this.client, this.tableName, "gsi_workspace_id",
+        "workspace_id", wsId, where
+      );
+      deletedIds = [];
+      for (const row of deletedRows) {
+        await deleteItemById(this.client, this.tableName, row.id as string);
+        deletedIds.push(row.id as string);
+      }
+    } else {
+      const { scanAll } = await import("../base.js");
+      const { matchesWhere } = await import("../../inmemory/filter.js");
+      const allRows = await scanAll(this.client, this.tableName);
+      deletedRows = [];
+      deletedIds = [];
+      for (const row of allRows) {
+        if (!where || matchesWhere(row as Record<string, unknown>, where)) {
+          await deleteItemById(this.client, this.tableName, row.id as string);
+          deletedIds.push(row.id as string);
+          deletedRows.push(row);
+        }
       }
     }
-    const deletedIds = await deleteWhere(this.client, this.tableName, where);
+
     if (this.vectorsConfig && deletedIds.length) {
-      const wsId = extractWorkspaceId(where);
       const indexName = buildWorkspaceIndexName(ENTITY_TYPE, wsId);
       await deleteVectors(this.vectorsConfig, indexName, deletedIds);
+    }
+
+    const deleted: Record<string, Resource> = {};
+    for (const row of deletedRows) {
+      const res = rowToResource(row as Record<string, unknown>);
+      deleted[res.id] = res;
     }
     return deleted;
   }
@@ -118,7 +157,6 @@ export class DynamoDBResourceRepository implements ResourceRepo {
       await putVector(this.vectorsConfig, indexName, record.id, record.embedding, meta);
     }
 
-    this.resources[record.id] = record;
     return record;
   }
 
@@ -131,7 +169,7 @@ export class DynamoDBResourceRepository implements ResourceRepo {
     caption?: string | null;
     embedding?: number[] | null;
   }): Promise<Resource> {
-    const existing = this.resources[params.resource_id];
+    const existing = await this.getResource(params.resource_id);
     if (!existing) {
       throw new Error(`Resource ${params.resource_id} not found`);
     }
@@ -145,7 +183,6 @@ export class DynamoDBResourceRepository implements ResourceRepo {
       embedding: params.embedding ?? existing.embedding ?? null,
       updated_at: new Date()
     };
-    this.resources[params.resource_id] = updated;
 
     const item = buildDynamoItem(
       {
@@ -173,9 +210,8 @@ export class DynamoDBResourceRepository implements ResourceRepo {
   }
 
   async deleteResource(resource_id: string): Promise<void> {
-    const existing = this.resources[resource_id];
+    const existing = await getItemById(this.client, this.tableName, resource_id);
     const wsId = existing ? extractWorkspaceId(existing as Record<string, unknown>) : undefined;
-    delete this.resources[resource_id];
     await deleteItemById(this.client, this.tableName, resource_id);
     if (this.vectorsConfig) {
       const indexName = buildWorkspaceIndexName(ENTITY_TYPE, wsId);
@@ -196,10 +232,6 @@ export class DynamoDBResourceRepository implements ResourceRepo {
   }
 
   async loadExisting(): Promise<void> {
-    const rows = await scanAll(this.client, this.tableName);
-    for (const row of rows) {
-      const record = rowToResource(row as Record<string, unknown>);
-      this.resources[record.id] = record;
-    }
+    // No-op: DynamoDB Plan B queries directly, no cache to populate
   }
 }

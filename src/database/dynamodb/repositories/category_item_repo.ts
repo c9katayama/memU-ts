@@ -1,8 +1,8 @@
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { createBaseRecord, type CategoryItem } from "../../models.js";
-import { matchesWhereCached, putItem, deleteItemById, scanAll, queryByIndex, buildDynamoItem } from "../base.js";
+import { putItem, deleteItemById, getItemById, queryByGSI, queryByIndex, buildDynamoItem } from "../base.js";
+import { extractWorkspaceId } from "../s3vectors.js";
 import type { CategoryItemRepo } from "../../interfaces.js";
-import type { DatabaseState } from "../../state.js";
 
 const KNOWN_FIELDS = new Set(["id", "item_id", "category_id", "created_at", "updated_at"]);
 
@@ -18,22 +18,34 @@ const rowToRelation = (row: Record<string, unknown>): CategoryItem => ({
 });
 
 export class DynamoDBCategoryItemRepository implements CategoryItemRepo {
-  relations: CategoryItem[];
+  /** Interface compliance — always empty for DynamoDB (not used by app code) */
+  relations: CategoryItem[] = [];
 
   constructor(
     private readonly client: DynamoDBDocumentClient,
     private readonly tableName: string,
-    private readonly state: DatabaseState,
     private readonly scopeFields: string[]
-  ) {
-    this.relations = state.relations;
-  }
+  ) {}
 
-  listRelations(where?: Record<string, unknown>): CategoryItem[] {
-    if (!where || Object.keys(where).length === 0) {
-      return [...this.relations];
+  async listRelations(where?: Record<string, unknown>): Promise<CategoryItem[]> {
+    const wsId = extractWorkspaceId(where);
+    let rows: Record<string, unknown>[];
+    if (wsId) {
+      rows = await queryByGSI(
+        this.client, this.tableName, "gsi_workspace_id",
+        "workspace_id", wsId, where
+      );
+    } else {
+      const { scanAll } = await import("../base.js");
+      const allRows = await scanAll(this.client, this.tableName);
+      if (where && Object.keys(where).length > 0) {
+        const { matchesWhere } = await import("../../inmemory/filter.js");
+        rows = allRows.filter((r) => matchesWhere(r as Record<string, unknown>, where));
+      } else {
+        rows = allRows;
+      }
     }
-    return this.relations.filter((rel) => matchesWhereCached(rel as Record<string, unknown>, where));
+    return rows.map((row) => rowToRelation(row as Record<string, unknown>));
   }
 
   async linkItemCategory(
@@ -41,8 +53,12 @@ export class DynamoDBCategoryItemRepository implements CategoryItemRepo {
     cat_id: string,
     user_data?: Record<string, unknown>
   ): Promise<CategoryItem> {
-    const existing = this.relations.find((rel) => rel.item_id === item_id && rel.category_id === cat_id);
-    if (existing) return existing;
+    // Check for existing link via gsi_item_id
+    const existingRows = await queryByIndex(
+      this.client, this.tableName, "gsi_item_id", "item_id", item_id
+    );
+    const existing = existingRows.find((r) => r.category_id === cat_id);
+    if (existing) return rowToRelation(existing as Record<string, unknown>);
 
     const base = createBaseRecord();
     const record: CategoryItem = {
@@ -65,26 +81,27 @@ export class DynamoDBCategoryItemRepository implements CategoryItemRepo {
     );
     await putItem(this.client, this.tableName, item);
 
-    this.relations.push(record);
     return record;
   }
 
   async unlinkItemCategory(item_id: string, cat_id: string): Promise<void> {
-    const rel = this.relations.find((r) => r.item_id === item_id && r.category_id === cat_id);
-    this.relations = this.relations.filter((r) => !(r.item_id === item_id && r.category_id === cat_id));
-    this.state.relations = this.relations;
+    const rows = await queryByIndex(
+      this.client, this.tableName, "gsi_item_id", "item_id", item_id
+    );
+    const rel = rows.find((r) => r.category_id === cat_id);
     if (rel) {
-      await deleteItemById(this.client, this.tableName, rel.id);
+      await deleteItemById(this.client, this.tableName, rel.id as string);
     }
   }
 
-  getItemCategories(item_id: string): CategoryItem[] {
-    return this.relations.filter((rel) => rel.item_id === item_id);
+  async getItemCategories(item_id: string): Promise<CategoryItem[]> {
+    const rows = await queryByIndex(
+      this.client, this.tableName, "gsi_item_id", "item_id", item_id
+    );
+    return rows.map((row) => rowToRelation(row as Record<string, unknown>));
   }
 
   async loadExisting(): Promise<void> {
-    const rows = await scanAll(this.client, this.tableName);
-    this.relations = rows.map((row) => rowToRelation(row as Record<string, unknown>));
-    this.state.relations = this.relations;
+    // No-op: DynamoDB Plan B queries directly, no cache to populate
   }
 }

@@ -44,11 +44,17 @@
 | S3 Vectors | embedding の保存 + ネイティブ cosine 類似度検索 |
 | DatabaseState | インメモリキャッシュ（読み取り高速化） |
 
-### DatabaseState キャッシュパターンの踏襲
+### キャッシュレス直接クエリ
 
-SQLite / Postgres と同様に、起動時に `loadExisting()` で DynamoDB から全レコードをインメモリキャッシュ (`DatabaseState`) にロードする。読み取りはキャッシュから行い、書き込みはキャッシュと DynamoDB の両方に反映する。
+SQLite / Postgres プロバイダはインメモリキャッシュ (`DatabaseState`) を使用するが、DynamoDB プロバイダは**キャッシュを使用せず、すべての読み取りを DynamoDB に直接クエリする**。
 
-embedding は DynamoDB に保存しないが、`loadExisting()` 時にキャッシュの MemoryItem 等の `embedding` フィールドは null のまま。ベクトル検索は S3 Vectors の `QueryVectors` API で行うため、キャッシュ上の embedding は不要。
+- `getItem(id)` / `getResource(id)` → DynamoDB `GetItem`（主キー検索）
+- `listItems(where)` → GSI `gsi_workspace_id` を使った `Query` + `FilterExpression`
+- ベクトル検索 → S3 Vectors `QueryVectors`（id + score を返す）
+- ベクトル検索結果のメタデータ取得 → DynamoDB `BatchGetItem`（topK 件のみ）
+
+これにより起動時の全件ロードが不要になり、大規模データでもスケーラブルに動作する。
+`loadExisting()` は互換性のため no-op として残す。
 
 ### DynamoDB テーブル設計
 
@@ -68,8 +74,13 @@ embedding は DynamoDB に保存しないが、`loadExisting()` 時にキャッ�
 
 DynamoDB は schemaless なので、scope フィールド（workspace_id, agent_id 等）はアイテム属性として保存。
 
-`category_items` テーブルには GSI を追加:
-- **GSI `gsi_item_id`**: Partition Key = `item_id`
+全テーブル共通 GSI:
+- **GSI `gsi_workspace_id`**: Partition Key = `workspace_id` — スコープ絞り込みクエリ用
+
+`category_items` テーブルには追加 GSI:
+- **GSI `gsi_item_id`**: Partition Key = `item_id` — `getItemCategories` 用
+
+`gsi_workspace_id` で workspace 内のレコードを Query し、他のスコープフィールド（`agent_id`, `channel_id` 等）は `FilterExpression` で絞り込む。
 
 #### 属性マッピング
 

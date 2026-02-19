@@ -1,9 +1,8 @@
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { createBaseRecord, type MemoryCategory } from "../../models.js";
-import { matchesWhereCached, putItem, deleteWhere, scanAll, buildDynamoItem } from "../base.js";
+import { putItem, deleteItemById, getItemById, queryByGSI, buildDynamoItem } from "../base.js";
 import { putVector, deleteVectors, queryVectors, buildWorkspaceIndexName, buildVectorMetadata, buildVectorWhere, extractWorkspaceId, type S3VectorsConfig } from "../s3vectors.js";
 import type { MemoryCategoryRepo } from "../../interfaces.js";
-import type { DatabaseState } from "../../state.js";
 
 const ENTITY_TYPE = "memory_categories";
 
@@ -26,20 +25,20 @@ const rowToCategory = (row: Record<string, unknown>): MemoryCategory => ({
 });
 
 export class DynamoDBMemoryCategoryRepository implements MemoryCategoryRepo {
-  categories: Record<string, MemoryCategory>;
+  /** Interface compliance — always empty for DynamoDB (not used by app code) */
+  categories: Record<string, MemoryCategory> = {};
 
   constructor(
     private readonly client: DynamoDBDocumentClient,
     private readonly tableName: string,
-    private readonly state: DatabaseState,
     private readonly scopeFields: string[],
     private readonly vectorsConfig: S3VectorsConfig | null
-  ) {
-    this.categories = state.categories;
-  }
+  ) {}
 
-  getCategory(category_id: string): MemoryCategory | null {
-    return this.categories[category_id] ?? null;
+  async getCategory(category_id: string): Promise<MemoryCategory | null> {
+    const row = await getItemById(this.client, this.tableName, category_id);
+    if (!row) return null;
+    return rowToCategory(row as Record<string, unknown>);
   }
 
   async getOrCreateCategory(params: {
@@ -48,10 +47,25 @@ export class DynamoDBMemoryCategoryRepository implements MemoryCategoryRepo {
     embedding?: number[] | null;
     user_data?: Record<string, unknown>;
   }): Promise<MemoryCategory> {
-    const existing = Object.values(this.categories).find(
-      (cat) => cat.name === params.name && matchesWhereCached(cat as Record<string, unknown>, params.user_data)
-    );
-    if (existing) return existing;
+    // Query DynamoDB for existing category with matching name + scope
+    const wsId = extractWorkspaceId(params.user_data);
+    if (wsId) {
+      const rows = await queryByGSI(
+        this.client, this.tableName, "gsi_workspace_id",
+        "workspace_id", wsId, params.user_data
+      );
+      const existing = rows.find((r) => r.name === params.name);
+      if (existing) return rowToCategory(existing as Record<string, unknown>);
+    } else {
+      // Fallback: scan for matching name + scope
+      const { scanAll } = await import("../base.js");
+      const { matchesWhere } = await import("../../inmemory/filter.js");
+      const allRows = await scanAll(this.client, this.tableName);
+      const existing = allRows.find((r) =>
+        r.name === params.name && matchesWhere(r as Record<string, unknown>, params.user_data)
+      );
+      if (existing) return rowToCategory(existing as Record<string, unknown>);
+    }
 
     const base = createBaseRecord();
     const record: MemoryCategory = {
@@ -78,25 +92,37 @@ export class DynamoDBMemoryCategoryRepository implements MemoryCategoryRepo {
     await putItem(this.client, this.tableName, item);
 
     if (this.vectorsConfig && record.embedding) {
-      const wsId = extractWorkspaceId(record as Record<string, unknown>);
-      const indexName = buildWorkspaceIndexName(ENTITY_TYPE, wsId);
+      const wsId2 = extractWorkspaceId(record as Record<string, unknown>);
+      const indexName = buildWorkspaceIndexName(ENTITY_TYPE, wsId2);
       const meta = buildVectorMetadata(this.scopeFields, record as Record<string, unknown>);
       await putVector(this.vectorsConfig, indexName, record.id, record.embedding, meta);
     }
 
-    this.categories[record.id] = record;
     return record;
   }
 
-  listCategories(where?: Record<string, unknown>): Record<string, MemoryCategory> {
-    if (!where || Object.keys(where).length === 0) {
-      return { ...this.categories };
+  async listCategories(where?: Record<string, unknown>): Promise<Record<string, MemoryCategory>> {
+    const wsId = extractWorkspaceId(where);
+    let rows: Record<string, unknown>[];
+    if (wsId) {
+      rows = await queryByGSI(
+        this.client, this.tableName, "gsi_workspace_id",
+        "workspace_id", wsId, where
+      );
+    } else {
+      const { scanAll } = await import("../base.js");
+      const allRows = await scanAll(this.client, this.tableName);
+      if (where && Object.keys(where).length > 0) {
+        const { matchesWhere } = await import("../../inmemory/filter.js");
+        rows = allRows.filter((r) => matchesWhere(r as Record<string, unknown>, where));
+      } else {
+        rows = allRows;
+      }
     }
     const out: Record<string, MemoryCategory> = {};
-    for (const [id, cat] of Object.entries(this.categories)) {
-      if (matchesWhereCached(cat as Record<string, unknown>, where)) {
-        out[id] = cat;
-      }
+    for (const row of rows) {
+      const cat = rowToCategory(row as Record<string, unknown>);
+      out[cat.id] = cat;
     }
     return out;
   }
@@ -108,7 +134,7 @@ export class DynamoDBMemoryCategoryRepository implements MemoryCategoryRepo {
     summary?: string | null;
     embedding?: number[] | null;
   }): Promise<MemoryCategory> {
-    const existing = this.categories[params.category_id];
+    const existing = await this.getCategory(params.category_id);
     if (!existing) {
       throw new Error(`Category ${params.category_id} not found`);
     }
@@ -120,7 +146,6 @@ export class DynamoDBMemoryCategoryRepository implements MemoryCategoryRepo {
       embedding: params.embedding ?? existing.embedding ?? null,
       updated_at: new Date()
     };
-    this.categories[params.category_id] = updated;
 
     const item = buildDynamoItem(
       {
@@ -146,18 +171,44 @@ export class DynamoDBMemoryCategoryRepository implements MemoryCategoryRepo {
   }
 
   async clearCategories(where?: Record<string, unknown>): Promise<Record<string, MemoryCategory>> {
-    const deleted: Record<string, MemoryCategory> = {};
-    for (const [id, cat] of Object.entries(this.categories)) {
-      if (!where || matchesWhereCached(cat as Record<string, unknown>, where)) {
-        deleted[id] = cat;
-        delete this.categories[id];
+    const wsId = extractWorkspaceId(where);
+    let deletedIds: string[];
+    let deletedRows: Record<string, unknown>[];
+
+    if (wsId) {
+      deletedRows = await queryByGSI(
+        this.client, this.tableName, "gsi_workspace_id",
+        "workspace_id", wsId, where
+      );
+      deletedIds = [];
+      for (const row of deletedRows) {
+        await deleteItemById(this.client, this.tableName, row.id as string);
+        deletedIds.push(row.id as string);
+      }
+    } else {
+      const { scanAll } = await import("../base.js");
+      const { matchesWhere } = await import("../../inmemory/filter.js");
+      const allRows = await scanAll(this.client, this.tableName);
+      deletedRows = [];
+      deletedIds = [];
+      for (const row of allRows) {
+        if (!where || matchesWhere(row as Record<string, unknown>, where)) {
+          await deleteItemById(this.client, this.tableName, row.id as string);
+          deletedIds.push(row.id as string);
+          deletedRows.push(row);
+        }
       }
     }
-    const deletedIds = await deleteWhere(this.client, this.tableName, where);
+
     if (this.vectorsConfig && deletedIds.length) {
-      const wsId = extractWorkspaceId(where);
       const indexName = buildWorkspaceIndexName(ENTITY_TYPE, wsId);
       await deleteVectors(this.vectorsConfig, indexName, deletedIds);
+    }
+
+    const deleted: Record<string, MemoryCategory> = {};
+    for (const row of deletedRows) {
+      const cat = rowToCategory(row as Record<string, unknown>);
+      deleted[cat.id] = cat;
     }
     return deleted;
   }
@@ -175,10 +226,6 @@ export class DynamoDBMemoryCategoryRepository implements MemoryCategoryRepo {
   }
 
   async loadExisting(): Promise<void> {
-    const rows = await scanAll(this.client, this.tableName);
-    for (const row of rows) {
-      const record = rowToCategory(row as Record<string, unknown>);
-      this.categories[record.id] = record;
-    }
+    // No-op: DynamoDB Plan B queries directly, no cache to populate
   }
 }

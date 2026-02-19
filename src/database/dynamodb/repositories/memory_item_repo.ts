@@ -1,9 +1,8 @@
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { createBaseRecord, type MemoryItem } from "../../models.js";
-import { matchesWhereCached, parseExtra, putItem, deleteItemById, deleteWhere, scanAll, buildDynamoItem } from "../base.js";
+import { parseExtra, getItemById, putItem, deleteItemById, deleteWhere, queryByGSI, scanAll, buildDynamoItem } from "../base.js";
 import { putVector, deleteVectors, queryVectors, buildWorkspaceIndexName, buildVectorMetadata, buildVectorWhere, extractWorkspaceId, type S3VectorsConfig } from "../s3vectors.js";
 import type { MemoryItemRepo } from "../../interfaces.js";
-import type { DatabaseState } from "../../state.js";
 
 const ENTITY_TYPE = "memory_items";
 
@@ -17,62 +16,50 @@ const rowToItem = (row: Record<string, unknown>): MemoryItem => ({
   resource_id: (row.resource_id as string) ?? null,
   memory_type: row.memory_type as string,
   summary: row.summary as string,
-  embedding: null, // embeddings are in S3 Vectors
+  embedding: null,
   created_at: new Date(row.created_at as string),
   updated_at: new Date(row.updated_at as string),
   extra: parseExtra(row.extra_json),
   happened_at: row.happened_at ? new Date(row.happened_at as string) : null,
-  // spread scope fields
   ...Object.fromEntries(
     Object.entries(row).filter(([k]) => !KNOWN_FIELDS.has(k))
   )
 });
 
 export class DynamoDBMemoryItemRepository implements MemoryItemRepo {
-  items: Record<string, MemoryItem>;
+  get items(): Record<string, MemoryItem> { return {}; }
 
   constructor(
     private readonly client: DynamoDBDocumentClient,
     private readonly tableName: string,
-    private readonly state: DatabaseState,
     private readonly scopeFields: string[],
     private readonly vectorsConfig: S3VectorsConfig | null
-  ) {
-    this.items = state.items;
+  ) {}
+
+  async getItem(item_id: string): Promise<MemoryItem | null> {
+    const row = await getItemById(this.client, this.tableName, item_id);
+    return row ? rowToItem(row as Record<string, unknown>) : null;
   }
 
-  getItem(item_id: string): MemoryItem | null {
-    return this.items[item_id] ?? null;
-  }
-
-  listItems(where?: Record<string, unknown>): Record<string, MemoryItem> {
-    if (!where || Object.keys(where).length === 0) {
-      return { ...this.items };
-    }
+  async listItems(where?: Record<string, unknown>): Promise<Record<string, MemoryItem>> {
+    const rows = await this._queryRows(where);
     const out: Record<string, MemoryItem> = {};
-    for (const [id, item] of Object.entries(this.items)) {
-      if (matchesWhereCached(item as Record<string, unknown>, where)) {
-        out[id] = item;
-      }
+    for (const row of rows) {
+      const item = rowToItem(row);
+      out[item.id] = item;
     }
     return out;
   }
 
   async clearItems(where?: Record<string, unknown>): Promise<Record<string, MemoryItem>> {
-    const deleted: Record<string, MemoryItem> = {};
-    for (const [id, item] of Object.entries(this.items)) {
-      if (!where || matchesWhereCached(item as Record<string, unknown>, where)) {
-        deleted[id] = item;
-        delete this.items[id];
-      }
-    }
+    const items = await this.listItems(where);
     const deletedIds = await deleteWhere(this.client, this.tableName, where);
     if (this.vectorsConfig && deletedIds.length) {
       const wsId = extractWorkspaceId(where);
       const indexName = buildWorkspaceIndexName(ENTITY_TYPE, wsId);
       await deleteVectors(this.vectorsConfig, indexName, deletedIds);
     }
-    return deleted;
+    return items;
   }
 
   async createItem(params: {
@@ -107,7 +94,6 @@ export class DynamoDBMemoryItemRepository implements MemoryItemRepo {
       this.scopeFields,
       record as Record<string, unknown>
     );
-
     await putItem(this.client, this.tableName, item);
 
     if (this.vectorsConfig && record.embedding) {
@@ -117,7 +103,6 @@ export class DynamoDBMemoryItemRepository implements MemoryItemRepo {
       await putVector(this.vectorsConfig, indexName, record.id, record.embedding, meta);
     }
 
-    this.items[record.id] = record;
     return record;
   }
 
@@ -127,7 +112,7 @@ export class DynamoDBMemoryItemRepository implements MemoryItemRepo {
     summary?: string | null;
     embedding?: number[] | null;
   }): Promise<MemoryItem> {
-    const existing = this.items[params.item_id];
+    const existing = await this.getItem(params.item_id);
     if (!existing) {
       throw new Error(`Memory item ${params.item_id} not found`);
     }
@@ -138,7 +123,6 @@ export class DynamoDBMemoryItemRepository implements MemoryItemRepo {
       embedding: params.embedding ?? existing.embedding ?? null,
       updated_at: new Date()
     };
-    this.items[params.item_id] = updated;
 
     const item = buildDynamoItem(
       {
@@ -166,11 +150,10 @@ export class DynamoDBMemoryItemRepository implements MemoryItemRepo {
   }
 
   async deleteItem(item_id: string): Promise<void> {
-    const existing = this.items[item_id];
-    delete this.items[item_id];
+    const existing = await this.getItem(item_id);
     await deleteItemById(this.client, this.tableName, item_id);
     if (this.vectorsConfig) {
-      const wsId = extractWorkspaceId(existing as Record<string, unknown> | undefined);
+      const wsId = existing ? extractWorkspaceId(existing as Record<string, unknown>) : undefined;
       const indexName = buildWorkspaceIndexName(ENTITY_TYPE, wsId);
       await deleteVectors(this.vectorsConfig, indexName, [item_id]);
     }
@@ -188,11 +171,22 @@ export class DynamoDBMemoryItemRepository implements MemoryItemRepo {
     return queryVectors(this.vectorsConfig, indexName, query_vec, top_k, vectorWhere);
   }
 
-  async loadExisting(): Promise<void> {
-    const rows = await scanAll(this.client, this.tableName);
-    for (const row of rows) {
-      const record = rowToItem(row as Record<string, unknown>);
-      this.items[record.id] = record;
+  async loadExisting(): Promise<void> {}
+
+  private async _queryRows(where?: Record<string, unknown>): Promise<Record<string, unknown>[]> {
+    const wsId = extractWorkspaceId(where);
+    if (wsId) {
+      const { workspace_id, ...rest } = where!;
+      const additionalFilters = Object.keys(rest).length > 0 ? rest : undefined;
+      return queryByGSI(this.client, this.tableName, "gsi_workspace_id", "workspace_id", wsId, additionalFilters as Record<string, unknown> | undefined);
     }
+    const rows = await scanAll(this.client, this.tableName);
+    if (!where || Object.keys(where).length === 0) return rows as Record<string, unknown>[];
+    return (rows as Record<string, unknown>[]).filter((row) => {
+      for (const [k, v] of Object.entries(where)) {
+        if (v !== undefined && v !== null && row[k] !== v) return false;
+      }
+      return true;
+    });
   }
 }
