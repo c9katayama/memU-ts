@@ -203,7 +203,7 @@ describe("DynamoDB Resource Repository", () => {
     // S3 Vectors putVector was called with workspace-partitioned index suffix
     expect(s3vectors.putVector).toHaveBeenCalledWith(
       vectorsMock.config,
-      "ws-1_resources",
+      "ws-1--resources",
       res.id,
       [0.1, 0.2, 0.3],
       { user_id: "u-1" }  // workspace_id excluded from metadata (partitioned by index)
@@ -260,7 +260,7 @@ describe("DynamoDB Resource Repository", () => {
     await repo.deleteResource(res.id);
     const fetchedDeleted = await repo.getResource(res.id); expect(fetchedDeleted).toBeNull();
     expect(s3vectors.deleteVectors).toHaveBeenCalledWith(
-      vectorsMock.config, "ws-del_resources", [res.id]
+      vectorsMock.config, "ws-del--resources", [res.id]
     );
   });
 
@@ -576,8 +576,8 @@ describe("Workspace-partitioned S3 Vectors indexes", () => {
     expect(s3vectors.putVector).toHaveBeenCalledTimes(2);
     const call1Args = (s3vectors.putVector as ReturnType<typeof vi.fn>).mock.calls[0];
     const call2Args = (s3vectors.putVector as ReturnType<typeof vi.fn>).mock.calls[1];
-    expect(call1Args[1]).toBe("ws-alpha_memory_items");
-    expect(call2Args[1]).toBe("ws-beta_memory_items");
+    expect(call1Args[1]).toBe("ws-alpha--memory-items");
+    expect(call2Args[1]).toBe("ws-beta--memory-items");
 
     // metadata should NOT contain workspace_id (it's partitioned by index)
     expect(call1Args[4]).toEqual({ agent_id: "a1" });
@@ -609,7 +609,7 @@ describe("Workspace-partitioned S3 Vectors indexes", () => {
     // queryVectors called with partitioned index and workspace_id stripped from where
     expect(s3vectors.queryVectors).toHaveBeenCalledWith(
       vectorsMock.config,
-      "ws-alpha_memory_items",
+      "ws-alpha--memory-items",
       [1, 0, 0],
       5,
       { agent_id: "a1" }  // workspace_id stripped
@@ -629,7 +629,7 @@ describe("Workspace-partitioned S3 Vectors indexes", () => {
     });
 
     const callArgs = (s3vectors.putVector as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(callArgs[1]).toBe("_default_memory_items");
+    expect(callArgs[1]).toBe("default--memory-items");
   });
 
   it("clearItems targets correct workspace index for vector deletion", async () => {
@@ -647,7 +647,7 @@ describe("Workspace-partitioned S3 Vectors indexes", () => {
 
     expect(s3vectors.deleteVectors).toHaveBeenCalledWith(
       vectorsMock.config,
-      "ws-clear_memory_items",
+      "ws-clear--memory-items",
       expect.any(Array)
     );
   });
@@ -667,7 +667,7 @@ describe("Workspace-partitioned S3 Vectors indexes", () => {
 
     expect(s3vectors.deleteVectors).toHaveBeenCalledWith(
       vectorsMock.config,
-      "ws-del_memory_items",
+      "ws-del--memory-items",
       [item.id]
     );
   });
@@ -692,9 +692,9 @@ describe("Workspace-partitioned S3 Vectors indexes", () => {
     });
 
     const resCalls = (s3vectors.putVector as ReturnType<typeof vi.fn>).mock.calls;
-    expect(resCalls[0][1]).toBe("ws-r_resources");
+    expect(resCalls[0][1]).toBe("ws-r--resources");
     expect(resCalls[0][4]).toEqual({ user_id: "u1" }); // workspace_id excluded
-    expect(resCalls[1][1]).toBe("ws-c_memory_categories");
+    expect(resCalls[1][1]).toBe("ws-c--memory-categories");
     expect(resCalls[1][4]).toEqual({}); // only workspace_id was scope field, excluded
   });
 });
@@ -808,10 +808,10 @@ describe("S3 Vectors helpers", () => {
 
   it("buildWorkspaceIndexName creates workspace-partitioned names", () => {
     const { buildWorkspaceIndexName } = s3vectors;
-    expect(buildWorkspaceIndexName("memory_items", "ws-1")).toBe("ws-1_memory_items");
-    expect(buildWorkspaceIndexName("resources", "ws-prod")).toBe("ws-prod_resources");
-    expect(buildWorkspaceIndexName("memory_items", undefined)).toBe("_default_memory_items");
-    expect(buildWorkspaceIndexName("memory_items")).toBe("_default_memory_items");
+    expect(buildWorkspaceIndexName("memory_items", "ws-1")).toBe("ws-1--memory-items");
+    expect(buildWorkspaceIndexName("resources", "ws-prod")).toBe("ws-prod--resources");
+    expect(buildWorkspaceIndexName("memory_items", undefined)).toBe("default--memory-items");
+    expect(buildWorkspaceIndexName("memory_items")).toBe("default--memory-items");
   });
 
   it("buildVectorMetadata excludes workspace_id", () => {

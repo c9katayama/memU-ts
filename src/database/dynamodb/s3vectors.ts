@@ -15,15 +15,30 @@ export interface S3VectorsConfig {
 }
 
 /**
+ * Sanitize a string for use in S3 Vectors index names.
+ * S3 Vectors only allows lowercase alphanumeric, hyphens, and dots.
+ * Underscores and other chars are converted to hyphens; uppercase to lowercase.
+ */
+const sanitizeIndexSegment = (s: string): string =>
+  s.toLowerCase().replace(/[^a-z0-9.-]/g, "-");
+
+/**
  * Build a workspace-partitioned index name.
- * When workspaceId is provided: "{workspaceId}_{entityType}"
- * When absent: "_default_{entityType}"
+ * When workspaceId is provided: "{workspaceId}--{entityType}"
+ * When absent: "default--{entityType}"
+ *
+ * Uses "--" as separator (double-hyphen) so single hyphens within
+ * workspaceId are preserved. Entity type underscores become hyphens.
  *
  * The vector bucket itself provides environment isolation (dev/staging/prod),
  * so no environment prefix is needed in the index name.
+ *
+ * S3 Vectors index name constraints: lowercase alphanumeric, hyphens, dots only.
  */
 export const buildWorkspaceIndexName = (entityType: string, workspaceId?: string): string => {
-  return workspaceId ? `${workspaceId}_${entityType}` : `_default_${entityType}`;
+  const safeEntity = sanitizeIndexSegment(entityType);
+  const safeWs = workspaceId ? sanitizeIndexSegment(workspaceId) : "default";
+  return `${safeWs}--${safeEntity}`;
 };
 
 /**

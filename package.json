@@ -28,6 +28,7 @@
     "pg": "^8.11.5"
   },
   "devDependencies": {
+    "@aws-sdk/credential-providers": "^3.994.0",
     "@types/node": "^20.11.30",
     "typescript": "^5.4.5",
     "vitest": "^1.4.0"
