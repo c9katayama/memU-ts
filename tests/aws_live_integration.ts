@@ -33,7 +33,7 @@ import { clearIndexCache } from "../src/database/dynamodb/s3vectors.js";
 import type { S3VectorsConfig } from "../src/database/dynamodb/s3vectors.js";
 
 const PROFILE = "stelabura-dev";
-const REGION = "us-east-1";
+const REGION = "ap-northeast-1";
 const TABLE_PREFIX = "test_memu";
 const VECTOR_BUCKET = process.env.MEMU_TEST_VECTOR_BUCKET || "test-memu-vectors"; // set to null to disable S3 Vectors
 const SCOPE_FIELDS = ["workspace_id", "agent_id", "channel_id", "user_id", "memory_purpose"];
