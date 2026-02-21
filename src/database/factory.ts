@@ -42,5 +42,23 @@ export const buildDatabase = async (config: DatabaseConfig, userModel: UserModel
     return store;
   }
 
+  if (provider === "dynamodb") {
+    const { DynamoDBStore } = await import("./dynamodb/dynamodb.js");
+    const vectorIndex = config.vector_index;
+    const store = new DynamoDBStore({
+      region: config.metadata_store.region ?? undefined,
+      endpoint: config.metadata_store.endpoint ?? undefined,
+      tablePrefix: config.metadata_store.table_prefix ?? undefined,
+      ddl_mode: config.metadata_store.ddl_mode,
+      scopeFields,
+      vectorBucketName: vectorIndex?.vector_bucket_name ?? null,
+
+      vectorDimension: vectorIndex?.dimension ?? undefined,
+      vectorRegion: vectorIndex?.region ?? undefined
+    });
+    await store.waitUntilReady();
+    return store;
+  }
+
   throw new Error(`Unknown metadata_store provider '${provider}'`);
 };
